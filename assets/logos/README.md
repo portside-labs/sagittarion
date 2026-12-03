@@ -6,6 +6,7 @@ names are trademarks of their owners and are used only to show which kind of dat
 - `mysql.svg` (the dolphin) is `mysql-original.svg` from [Devicon](https://devicon.dev) 2.18.0, under the
   MIT license below.
 - `odbc.svg` (a generic database) was drawn for Sagittarion.
+- `cockroachdb.svg` is Simple Icons' `cockroachlabs.svg`.
 - Every other logo comes from [Simple Icons](https://simpleicons.org) 16.39, released under
   [CC0 1.0](https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md).
 

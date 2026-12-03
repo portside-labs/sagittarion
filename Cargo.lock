@@ -6276,7 +6276,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "sag-clickhouse"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6295,7 +6295,7 @@ dependencies = [
 
 [[package]]
 name = "sag-connect"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6320,7 +6320,7 @@ dependencies = [
 
 [[package]]
 name = "sag-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6337,7 +6337,7 @@ dependencies = [
 
 [[package]]
 name = "sag-duckdb"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6352,7 +6352,7 @@ dependencies = [
 
 [[package]]
 name = "sag-editor"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "eframe",
  "egui",
@@ -6362,7 +6362,7 @@ dependencies = [
 
 [[package]]
 name = "sag-grid"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "eframe",
  "egui",
@@ -6372,7 +6372,7 @@ dependencies = [
 
 [[package]]
 name = "sag-mongodb"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6395,7 +6395,7 @@ dependencies = [
 
 [[package]]
 name = "sag-mssql"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6411,7 +6411,7 @@ dependencies = [
 
 [[package]]
 name = "sag-mysql"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6426,7 +6426,7 @@ dependencies = [
 
 [[package]]
 name = "sag-odbc"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6439,7 +6439,7 @@ dependencies = [
 
 [[package]]
 name = "sag-postgres"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6460,7 +6460,7 @@ dependencies = [
 
 [[package]]
 name = "sag-redis"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6479,7 +6479,7 @@ dependencies = [
 
 [[package]]
 name = "sag-snowflake"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6505,7 +6505,7 @@ dependencies = [
 
 [[package]]
 name = "sag-sqlite"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6517,7 +6517,7 @@ dependencies = [
 
 [[package]]
 name = "sag-sqlite-remote"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6535,7 +6535,7 @@ dependencies = [
 
 [[package]]
 name = "sag-ssh"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6555,7 +6555,7 @@ dependencies = [
 
 [[package]]
 name = "sag-turso"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6574,7 +6574,7 @@ dependencies = [
 
 [[package]]
 name = "sagittarion"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",

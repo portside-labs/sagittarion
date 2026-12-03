@@ -80,9 +80,10 @@ Depends: $depends
 Recommends: xdg-desktop-portal, gnome-keyring | kwalletmanager
 Suggests: unixodbc
 Description: Fast SQL editor and database browser
- Sagittarion is a native database GUI for PostgreSQL, MySQL, MariaDB, SQLite,
- SQL Server, MongoDB, Redis, DuckDB, ClickHouse, Turso, Snowflake and ODBC
- data sources, built to query and scroll through millions of rows.
+ Sagittarion is a native database GUI for PostgreSQL, CockroachDB, MySQL,
+ MariaDB, SQLite, SQL Server, MongoDB, Redis, DuckDB, ClickHouse, Turso,
+ Snowflake and ODBC data sources, built to query and scroll through millions
+ of rows.
 EOF
 dpkg-deb --build --root-owner-group "$pkg" "$out/sagittarion_${version}_${deb_arch}.deb" >/dev/null
 echo "Built $out/$name.tar.gz and $out/sagittarion_${version}_${deb_arch}.deb"

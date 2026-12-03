@@ -12,6 +12,7 @@ use sag_core::DbKind;
 fn svg(kind: DbKind) -> &'static [u8] {
     match kind {
         DbKind::Postgres => include_bytes!("../../assets/logos/postgres.svg"),
+        DbKind::CockroachDb => include_bytes!("../../assets/logos/cockroachdb.svg"),
         DbKind::Sqlite => include_bytes!("../../assets/logos/sqlite.svg"),
         DbKind::MySql => include_bytes!("../../assets/logos/mysql.svg"),
         DbKind::MariaDb => include_bytes!("../../assets/logos/mariadb.svg"),

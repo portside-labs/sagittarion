@@ -6,7 +6,7 @@ before starting: they are the contract and are not to be changed by driver work.
 
 ## Entry point
 
-Network databases (PostgreSQL, MySQL/MariaDB, MongoDB, Redis, ClickHouse, SQL Server):
+Network databases (PostgreSQL and CockroachDB, MySQL/MariaDB, MongoDB, Redis, ClickHouse, SQL Server):
 
 ```rust
 pub async fn connect(config: &sag_core::ConnectionConfig, target: &sag_core::NetTarget)
