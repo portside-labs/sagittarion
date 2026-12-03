@@ -333,8 +333,10 @@ fn title_bar() {
         ("CoreSpec", Some("Staging")),
         ("Scratch", None),
     ] {
-        let path = dir.join(format!("{}.db", list.len()));
-        let mut c = ConnectionConfig::new(DbKind::Sqlite);
+        // One DuckDB among the SQLite files, so the tabs show different logos.
+        let kind = if name == "CoreSpec" { DbKind::DuckDb } else { DbKind::Sqlite };
+        let path = dir.join(format!("{}.{}", list.len(), if kind == DbKind::DuckDb { "duckdb" } else { "db" }));
+        let mut c = ConnectionConfig::new(kind);
         c.id = format!("c{}", list.len());
         c.name = name.into();
         c.group = group.map(str::to_string);
@@ -363,6 +365,92 @@ fn title_bar() {
     h.state_mut().settings_mut().tabs_vertical = true;
     h.run_steps(3);
     save(&mut h, "title-bar-rail-mac");
+}
+
+/// The connection in `SAG_TEST_CRDB=postgres://user[:pass]@host:port/db`, as a CockroachDB connection.
+fn cockroach_config() -> Option<ConnectionConfig> {
+    let url = std::env::var("SAG_TEST_CRDB").ok()?;
+    let rest = url.split_once("://")?.1;
+    let (auth, hostdb) = rest.split_once('@')?;
+    let (user, pass) = auth.split_once(':').unwrap_or((auth, ""));
+    let (hostport, db) = hostdb.split_once('/').unwrap_or((hostdb, ""));
+    let (host, port) = hostport.split_once(':').unwrap_or((hostport, "26257"));
+    let mut c = ConnectionConfig::new(DbKind::CockroachDb);
+    c.host = host.into();
+    c.port = port.parse().ok()?;
+    c.user = user.into();
+    c.database = db.into();
+    c.secrets.password = Some(pass.to_string()).filter(|p| !p.is_empty());
+    Some(c)
+}
+
+/// Runs `sql` on the connection `c`, failing the test on any error.
+fn exec(c: &ConnectionConfig, dir: &Path, sql: &[&str]) {
+    let env = sag_connect::Env {
+        known_hosts: dir.join("hosts.json"),
+        verifier: Arc::new(sag_connect::sag_ssh::TrustedOnly),
+        ssh_profiles: Vec::new(),
+    };
+    crate::task::runtime().block_on(async {
+        let opened = sag_connect::connect(c, &env).await.expect("connect");
+        let run = Arc::new(Run::new(None));
+        run_statements(opened.driver.clone(), sql.iter().map(|s| s.to_string()).collect(), run.clone(), None, false)
+            .await;
+        for o in run.outcomes() {
+            if let Outcome::Error { error, statement, .. } = o {
+                panic!("{statement}: {error}");
+            }
+        }
+        opened.driver.close().await;
+    });
+}
+
+/// A CockroachDB connection: its tables show in the sidebar (they didn't while the catalog filtered on a
+/// partition flag CockroachDB leaves NULL) and open in a tab. Runs only with `SAG_TEST_CRDB` set (see
+/// [`cockroach_config`]); makes and drops a `sag_ui` database there.
+#[test]
+fn cockroach_sidebar() {
+    let _gpu = gpu_turn();
+    let Some(server) = cockroach_config() else { return };
+    let dir = scratch("cockroach");
+    exec(
+        &server,
+        &dir,
+        &[
+            "DROP DATABASE IF EXISTS sag_ui CASCADE",
+            "CREATE DATABASE sag_ui",
+            "CREATE TABLE sag_ui.public.orders (id INT PRIMARY KEY, total DECIMAL)",
+            "CREATE TABLE sag_ui.public.customers (name STRING, city STRING)",
+            "INSERT INTO sag_ui.public.customers VALUES ('Ann', 'Porto'), ('Bob', 'Kraków')",
+        ],
+    );
+    let mut c = server.clone();
+    c.id = "crdb".into();
+    c.name = "Roach cluster".into();
+    c.database = "sag_ui".into();
+    let store = Store::at(dir.join("config"));
+    store.save_connections(&[c]).unwrap();
+
+    let mut h = harness(store);
+    h.get_by_label("Roach cluster").click();
+    h.run_steps(3);
+    h.get_by_label("Connect").click();
+    wait_until(&mut h, "the tables in the sidebar", Duration::from_secs(30), |h| {
+        h.query_by_label("customers").is_some() && h.query_by_label("orders").is_some()
+    });
+    assert_eq!(h.state_mut().sessions_mut()[0].config.kind, DbKind::CockroachDb);
+    save(&mut h, "cockroach-sidebar");
+
+    // A table without a primary key opens (keyed by CockroachDB's hidden rowid).
+    h.get_by_label("customers").click();
+    wait_until(&mut h, "the table tab", Duration::from_secs(20), |h| {
+        let s = &mut h.state_mut().sessions_mut()[0];
+        matches!(s.tabs.get(s.active), Some(Tab::Table(t)) if t.is_loaded())
+    });
+    assert!(table_tab(&mut h).cell_rect(1, 0).is_some(), "both rows are shown");
+    save(&mut h, "cockroach-table");
+    drop(h);
+    exec(&server, &dir, &["DROP DATABASE sag_ui CASCADE"]);
 }
 
 /// Frame times of the schema tree over a database with thousands of objects. Runs only with

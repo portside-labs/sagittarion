@@ -78,6 +78,7 @@ add them again in 1.0.
 | Database | Notes |
 |---|---|
 | PostgreSQL | 12 or newer |
+| CockroachDB | Self-hosted clusters and CockroachDB Cloud, over TLS or an SSH tunnel |
 | SQLite | Local files, or files on another machine over SSH (needs `python3` ≥ 3.5 there) |
 | MySQL | Directly or through an SSH tunnel, with TLS |
 | MariaDB | Directly or through an SSH tunnel, with TLS |
@@ -149,7 +150,7 @@ a picture of each step in `app/snapshots/` (rendering needs a GPU or a
 software Vulkan driver such as Mesa's lavapipe).
 
 Tests that need a database server read its address from an environment
-variable and are skipped when it is unset: `SAG_TEST_PG`,
+variable and are skipped when it is unset: `SAG_TEST_PG`, `SAG_TEST_CRDB`,
 `SAG_TEST_MYSQL_URL`, `SAG_TEST_MARIADB_URL`, `SAG_TEST_MONGO_URL`,
 `SAG_TEST_REDIS_URL`, `SAG_TEST_CLICKHOUSE_URL`, `SAG_TEST_MSSQL_URL`,
 `SAG_TEST_TURSO_URL`, `SAG_TEST_ODBC_CONN` and `SAG_TEST_SSHD`. See the

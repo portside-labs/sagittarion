@@ -141,7 +141,8 @@ async fn connect_inner(config: &ConnectionConfig, env: &Env) -> anyhow::Result<O
 
 async fn network(config: &ConnectionConfig, target: &NetTarget) -> anyhow::Result<Arc<dyn Driver>> {
     match config.kind {
-        DbKind::Postgres => sag_postgres::connect(config, target).await,
+        // CockroachDB speaks PostgreSQL's protocol; the driver follows where its catalog differs.
+        DbKind::Postgres | DbKind::CockroachDb => sag_postgres::connect(config, target).await,
         DbKind::MySql | DbKind::MariaDb => sag_mysql::connect(config, target).await,
         DbKind::ClickHouse => sag_clickhouse::connect(config, target).await,
         DbKind::MongoDb => sag_mongodb::connect(config, target).await,

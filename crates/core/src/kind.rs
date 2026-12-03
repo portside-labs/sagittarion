@@ -7,6 +7,7 @@ use crate::dialect::Dialect;
 #[serde(rename_all = "lowercase")]
 pub enum DbKind {
     Postgres,
+    CockroachDb,
     Sqlite,
     MySql,
     MariaDb,
@@ -36,8 +37,9 @@ pub enum Endpoint {
 }
 
 impl DbKind {
-    pub const ALL: [DbKind; 12] = [
+    pub const ALL: [DbKind; 13] = [
         DbKind::Postgres,
+        DbKind::CockroachDb,
         DbKind::MySql,
         DbKind::MariaDb,
         DbKind::Sqlite,
@@ -54,6 +56,7 @@ impl DbKind {
     pub fn label(self) -> &'static str {
         match self {
             DbKind::Postgres => "PostgreSQL",
+            DbKind::CockroachDb => "CockroachDB",
             DbKind::Sqlite => "SQLite",
             DbKind::MySql => "MySQL",
             DbKind::MariaDb => "MariaDB",
@@ -72,6 +75,7 @@ impl DbKind {
     pub fn blurb(self) -> &'static str {
         match self {
             DbKind::Postgres => "A PostgreSQL server, directly or through an SSH tunnel",
+            DbKind::CockroachDb => "A CockroachDB cluster, self-hosted or in the cloud",
             DbKind::Sqlite => "An SQLite file on this computer or on a host you reach over SSH",
             DbKind::MySql => "A MySQL server, directly or through an SSH tunnel",
             DbKind::MariaDb => "A MariaDB server, directly or through an SSH tunnel",
@@ -99,6 +103,7 @@ impl DbKind {
     pub fn default_port(self) -> u16 {
         match self {
             DbKind::Postgres => 5432,
+            DbKind::CockroachDb => 26257,
             DbKind::MySql | DbKind::MariaDb => 3306,
             DbKind::MongoDb => 27017,
             DbKind::Redis => 6379,
@@ -112,7 +117,7 @@ impl DbKind {
     pub fn default_user(self) -> &'static str {
         match self {
             DbKind::Postgres => "postgres",
-            DbKind::MySql | DbKind::MariaDb => "root",
+            DbKind::MySql | DbKind::MariaDb | DbKind::CockroachDb => "root",
             DbKind::SqlServer => "sa",
             DbKind::ClickHouse => "default",
             _ => "",
@@ -121,7 +126,7 @@ impl DbKind {
 
     pub fn dialect(self) -> Dialect {
         match self {
-            DbKind::Postgres => Dialect::Postgres,
+            DbKind::Postgres | DbKind::CockroachDb => Dialect::Postgres,
             DbKind::Sqlite | DbKind::Turso => Dialect::Sqlite,
             DbKind::MySql | DbKind::MariaDb => Dialect::MySql,
             DbKind::MongoDb => Dialect::Mongo,
@@ -144,6 +149,7 @@ impl DbKind {
         matches!(
             self,
             DbKind::Postgres
+                | DbKind::CockroachDb
                 | DbKind::MySql
                 | DbKind::MariaDb
                 | DbKind::MongoDb
@@ -158,6 +164,7 @@ impl DbKind {
         matches!(
             self,
             DbKind::Postgres
+                | DbKind::CockroachDb
                 | DbKind::MySql
                 | DbKind::MariaDb
                 | DbKind::MongoDb
@@ -171,6 +178,7 @@ impl DbKind {
     pub fn badge(self) -> &'static str {
         match self {
             DbKind::Postgres => "PG",
+            DbKind::CockroachDb => "CR",
             DbKind::Sqlite => "SQ",
             DbKind::MySql => "My",
             DbKind::MariaDb => "Ma",
@@ -189,6 +197,7 @@ impl DbKind {
     pub fn color(self) -> [u8; 3] {
         match self {
             DbKind::Postgres => [0x4f, 0x8c, 0xd6],
+            DbKind::CockroachDb => [0x8a, 0x63, 0xff],
             DbKind::Sqlite => [0x5a, 0xa9, 0xe6],
             DbKind::MySql => [0xf2, 0x9b, 0x2b],
             DbKind::MariaDb => [0xc0, 0x76, 0x5a],

@@ -279,7 +279,7 @@ impl ConnectionConfig {
             self.user = kind.default_user().to_string();
         }
         self.tls.mode = match kind {
-            DbKind::Postgres | DbKind::MySql | DbKind::MariaDb => SslMode::Prefer,
+            DbKind::Postgres | DbKind::CockroachDb | DbKind::MySql | DbKind::MariaDb => SslMode::Prefer,
             DbKind::SqlServer => SslMode::Require,
             _ => SslMode::Disable,
         };

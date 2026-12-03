@@ -113,6 +113,7 @@ jobs:
       SAG_TEST_MONGO_URL: mongodb://127.0.0.1:27017/?directConnection=true
       SAG_TEST_MSSQL_URL: mssql://sa:Sag_Test_Pw1!@127.0.0.1:1433/master
       SAG_TEST_TURSO_URL: http://127.0.0.1:8080
+      SAG_TEST_CRDB: postgres://root@127.0.0.1:26257/defaultdb
     steps:
       - uses: actions/checkout@v6
       - name: Install Rust
@@ -130,6 +131,14 @@ jobs:
             'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
           for i in $(seq 1 60); do
             [ "$(docker exec sag-test-mongo mongosh --quiet --eval 'db.hello().isWritablePrimary')" = "true" ] && break
+            sleep 1
+          done
+      # CockroachDB needs a start command, which service containers can't pass.
+      - name: Start a single-node CockroachDB
+        run: |
+          docker run -d --name sag-test-crdb -p 26257:26257 cockroachdb/cockroach:v26.4.2 start-single-node --insecure
+          for i in $(seq 1 60); do
+            docker exec sag-test-crdb ./cockroach sql --insecure -e 'select 1' > /dev/null 2>&1 && break
             sleep 1
           done
       - name: ODBC (unixODBC + SQLite ODBC driver)

@@ -544,6 +544,7 @@ impl ConnectScreen {
                     );
                     let hint = match kind {
                         DbKind::Postgres => "postgres",
+                        DbKind::CockroachDb => "defaultdb",
                         DbKind::Redis => "0",
                         DbKind::ClickHouse => "default",
                         DbKind::SqlServer => "master",

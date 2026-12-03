@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use sag_connect::Opened;
-use sag_core::{ConnectionConfig, SshProfile};
+use sag_core::{ConnectionConfig, DbKind, SshProfile};
 
 use crate::chrome::Chrome;
 use crate::connect_screen::{self, ConnectBase, ConnectEvent, ConnectScreen, group_color, now_ms};
@@ -363,7 +363,7 @@ impl SagApp {
                 for (i, s) in self.sessions.iter().enumerate() {
                     let Some(g) = s.config.group.as_deref() else {
                         let active = !self.show_connect && i == self.active;
-                        x = connection_tab(&mut ui, theme, s, x, y, active, None, &mut action, i) + 4.0;
+                        x = connection_tab(&mut ui, theme, s, x, y, active, &mut action, i) + 4.0;
                         continue;
                     };
                     if seen.contains(&g) {
@@ -389,17 +389,7 @@ impl SagApp {
                     if !collapsed {
                         for &j in &members {
                             let active = !self.show_connect && j == self.active;
-                            x = connection_tab(
-                                &mut ui,
-                                theme,
-                                &self.sessions[j],
-                                x,
-                                y,
-                                active,
-                                Some(color),
-                                &mut action,
-                                j,
-                            ) + 4.0;
+                            x = connection_tab(&mut ui, theme, &self.sessions[j], x, y, active, &mut action, j) + 4.0;
                         }
                         // A hairline under the group, from its label to its last tab.
                         ui.painter().hline(start + 3.0..=x - 4.0, bar.bottom() - 0.5, egui::Stroke::new(1.0, color));
@@ -410,9 +400,9 @@ impl SagApp {
                 // Connections still opening.
                 for c in &self.connecting {
                     if c.restore.is_some() || c.activate {
-                        let name =
-                            self.connections.iter().find(|x| x.id == c.id).map(|x| x.name.clone()).unwrap_or_default();
-                        x = pending_tab(&mut ui, theme, &name, x, y) + 4.0;
+                        let saved = self.connections.iter().find(|x| x.id == c.id);
+                        let name = saved.map(|x| x.name.clone()).unwrap_or_default();
+                        x = pending_tab(&mut ui, theme, &name, saved.map(|x| x.kind), x, y) + 4.0;
                     }
                 }
 
@@ -517,15 +507,13 @@ fn connection_tab(
     x: f32,
     y: f32,
     active: bool,
-    group: Option<Color32>,
     action: &mut Option<StripAction>,
     index: usize,
 ) -> f32 {
     let label = sag_core::format::one_line(&s.label(), 28);
     let font = theme.ui_font();
     let galley = ui.painter().layout_no_wrap(label.clone(), font, theme.p.text);
-    let rect =
-        Rect::from_min_size(pos2(x, y - 13.0), vec2(10.0 + 8.0 + 7.0 + galley.size().x + 4.0 + 18.0 + 4.0, 26.0));
+    let rect = Rect::from_min_size(pos2(x, y - 13.0), vec2(TAB_TEXT_X + galley.size().x + 4.0 + 18.0 + 4.0, 26.0));
     let resp = ui.interact(rect, ui.scope_id().with(("conn-tab", s.key)), Sense::click());
     widgets::a11y_selected(&resp, egui::Role::Tab, true, active, &label);
     let close_rect = Rect::from_center_size(pos2(rect.right() - 13.0, y), vec2(18.0, 18.0));
@@ -536,16 +524,19 @@ fn connection_tab(
     if hovered {
         p.rect_filled(rect, 8.0, theme.p.bg_hover);
     }
-    // The dot: the group's colour, pulsing while a query runs.
-    let mut dot = group.unwrap_or(theme.p.text_faint);
+    // The database's logo in its colour, softer on tabs in the background and pulsing while a query runs.
+    let mut tint = widgets::kind_color(s.config.kind);
+    if !(active || hovered) {
+        tint = theme::alpha(tint, 0.8);
+    }
     if s.is_busy() {
         let t = ui.input(|i| i.time) as f32;
-        dot = theme::alpha(dot, 0.45 + 0.55 * (0.5 + 0.5 * (t * 5.0).sin()));
+        tint = theme::alpha(tint, 0.45 + 0.55 * (0.5 + 0.5 * (t * 5.0).sin()));
         ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
-    p.circle_filled(pos2(rect.left() + 14.0, y), 4.0, dot);
+    tab_logo(p, rect.left(), y, Some(s.config.kind), tint);
     let ink = if active || hovered { theme.p.text } else { theme.p.text_muted };
-    p.galley_with_override_text_color(pos2(rect.left() + 25.0, y - galley.size().y / 2.0), galley, ink);
+    p.galley_with_override_text_color(pos2(rect.left() + TAB_TEXT_X, y - galley.size().y / 2.0), galley, ink);
     if active || hovered {
         if close.hovered() {
             p.rect_filled(close_rect, 4.0, theme.p.bg_fill_hover);
@@ -568,16 +559,29 @@ fn connection_tab(
     rect.right()
 }
 
-/// A connection that is still opening: a hollow dot and a dimmed name.
-fn pending_tab(ui: &mut Ui, theme: &Theme, name: &str, x: f32, y: f32) -> f32 {
+/// Where a connection tab's name starts, after its logo.
+const TAB_TEXT_X: f32 = 28.0;
+
+/// The logo of `kind` at the start of a connection tab whose left edge is `x`, centred on `y`; a dot
+/// when there is no logo to draw.
+fn tab_logo(p: &egui::Painter, x: f32, y: f32, kind: Option<DbKind>, tint: Color32) {
+    let at = pos2(x + 15.0, y);
+    let drawn = kind.is_some_and(|k| crate::logos::paint(p, Rect::from_center_size(at, vec2(14.0, 14.0)), k, tint));
+    if !drawn {
+        p.circle_filled(at, 4.0, tint);
+    }
+}
+
+/// A connection that is still opening: its logo, muted and pulsing, and a dimmed name.
+fn pending_tab(ui: &mut Ui, theme: &Theme, name: &str, kind: Option<DbKind>, x: f32, y: f32) -> f32 {
     let galley = ui.painter().layout_no_wrap(sag_core::format::one_line(name, 28), theme.ui_font(), theme.p.text_faint);
-    let rect = Rect::from_min_size(pos2(x, y - 13.0), vec2(10.0 + 8.0 + 7.0 + galley.size().x + 10.0, 26.0));
+    let rect = Rect::from_min_size(pos2(x, y - 13.0), vec2(TAB_TEXT_X + galley.size().x + 10.0, 26.0));
     let t = ui.input(|i| i.time) as f32;
     ui.ctx().request_repaint_after(Duration::from_millis(33));
-    let ring = theme::alpha(theme.p.text_muted, 0.45 + 0.55 * (0.5 + 0.5 * (t * 5.0).sin()));
+    let tint = theme::alpha(theme.p.text_muted, 0.45 + 0.55 * (0.5 + 0.5 * (t * 5.0).sin()));
     let p = ui.painter();
-    p.circle_stroke(pos2(rect.left() + 14.0, y), 3.25, egui::Stroke::new(1.5, ring));
-    p.galley(pos2(rect.left() + 25.0, y - galley.size().y / 2.0), galley, theme.p.text_faint);
+    tab_logo(p, rect.left(), y, kind, tint);
+    p.galley(pos2(rect.left() + TAB_TEXT_X, y - galley.size().y / 2.0), galley, theme.p.text_faint);
     rect.right()
 }
 

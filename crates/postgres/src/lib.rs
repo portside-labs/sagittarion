@@ -10,6 +10,10 @@
 //!   limit of 1,000 reads 1,000 rows, not the table.
 //! * Rows are decoded from the read buffer without per-row allocation.
 //! * Metadata runs on a second connection, so the sidebar stays live while a query streams.
+//!
+//! CockroachDB speaks the same protocol and emulates the catalog; where it differs (no partition flags,
+//! hidden `rowid` columns, its own `SHOW CREATE`, error positions in the detail) the driver follows it. It
+//! is recognised by the `crdb_version` it reports, whichever kind the connection was made as.
 
 pub mod conn;
 pub mod tls;
@@ -42,8 +46,29 @@ struct TableCols {
     columns: HashMap<i16, String>,
 }
 
+/// Which server is on the other end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flavor {
+    Postgres,
+    Cockroach,
+}
+
+impl Flavor {
+    /// Schemas the server keeps for itself.
+    fn system_schema(self, name: &str) -> bool {
+        name == "pg_catalog"
+            || name == "information_schema"
+            || name.starts_with("pg_toast")
+            || name.starts_with("pg_temp")
+            || (self == Flavor::Cockroach && (name == "crdb_internal" || name == "pg_extension"))
+    }
+}
+
 pub struct PgDriver {
     opts: Arc<ConnOpts>,
+    /// The kind the connection was made as (PostgreSQL or CockroachDB), for what the app shows.
+    kind: DbKind,
+    flavor: Flavor,
     main: Mutex<PgConn>,
     main_broken: AtomicBool,
     /// Backend key of the main connection, for cancel requests.
@@ -62,9 +87,13 @@ impl PgDriver {
             host: target.host.clone(),
             port: target.port,
             tls_host: target.tls_host.clone(),
-            user: if config.user.is_empty() { "postgres".into() } else { config.user.clone() },
+            user: if config.user.is_empty() { config.kind.default_user().into() } else { config.user.clone() },
             password: config.secrets.password.clone(),
-            database: config.database.clone(),
+            database: if config.database.is_empty() && config.kind == DbKind::CockroachDb {
+                "defaultdb".into()
+            } else {
+                config.database.clone()
+            },
             tls: config.tls.clone(),
             key_passphrase: config.secrets.key_passphrase.clone(),
             read_only: config.read_only,
@@ -75,8 +104,14 @@ impl PgDriver {
             main.simple("SELECT current_database(), current_user, current_schema(), pg_backend_pid()::text").await?;
         let r = rows.first().cloned().unwrap_or_default();
         let get = |i: usize| r.get(i).cloned().flatten().unwrap_or_default();
-        let version = main.params.get("server_version").cloned().unwrap_or_default();
-        let short_version = version.split_whitespace().next().unwrap_or("").to_string();
+        let flavor = if main.params.contains_key("crdb_version") { Flavor::Cockroach } else { Flavor::Postgres };
+        let version = match flavor {
+            Flavor::Cockroach => cockroach_version(main.params.get("crdb_version").map_or("", String::as_str)),
+            Flavor::Postgres => {
+                let v = main.params.get("server_version").map_or("", String::as_str);
+                format!("PostgreSQL {}", v.split_whitespace().next().unwrap_or(""))
+            }
+        };
         let db = get(0);
         let mut details = vec![
             ("User".to_string(), get(1)),
@@ -91,7 +126,7 @@ impl PgDriver {
             details.push(("Mode".into(), "Read only".into()));
         }
         let info = ServerInfo {
-            version: format!("PostgreSQL {short_version}"),
+            version,
             label: format!("{db} on {}", target.tls_host),
             details,
             read_only: config.read_only,
@@ -101,6 +136,8 @@ impl PgDriver {
         let tls = main.tls;
         Ok(PgDriver {
             opts,
+            kind: config.kind,
+            flavor,
             main: Mutex::new(main),
             main_broken: AtomicBool::new(false),
             key: parking_lot::Mutex::new(key),
@@ -465,10 +502,17 @@ impl PgDriver {
             w.finish(more);
         }
         match error {
-            Some(e) => {
-                if !simple && e.code.as_deref() == Some("42601") && e.message.contains("multiple commands") {
+            Some(mut e) => {
+                if !simple && several_statements(&e) {
                     drop(conn);
                     return Box::pin(self.run_statement(sql, ctx, true)).await;
+                }
+                if e.position.is_none()
+                    && let Some(at) = e.detail.as_deref().and_then(|d| caret_position(sql, d))
+                {
+                    // The editor marks the spot; the caret drawing would not line up in a proportional font.
+                    e.position = Some(at);
+                    e.detail = None;
                 }
                 Err(e.into())
             }
@@ -574,6 +618,9 @@ impl PgDriver {
         }
         pk.sort();
         d.primary_key = pk.into_iter().map(|(_, n)| n).collect();
+        if self.flavor == Flavor::Cockroach {
+            self.cockroach_details(&mut d).await;
+        }
 
         if matches!(kind, ObjectKind::Table | ObjectKind::MaterializedView | ObjectKind::ForeignTable) {
             let idx = self
@@ -642,8 +689,72 @@ impl PgDriver {
         Ok(d)
     }
 
+    /// CockroachDB: hidden columns (the `rowid` it adds to a table without a primary key, the shard of a
+    /// hash-sharded key) are left out of `SELECT *`, so they come off the column list and the key; a key
+    /// that was only `rowid` is used the way SQLite's rowid is. Row estimates come from its statistics, as
+    /// it keeps none in `pg_class`.
+    async fn cockroach_details(&self, d: &mut TableDetails) {
+        let schema = d.table.schema.clone().unwrap_or_else(|| "public".into());
+        let hidden: Vec<String> = self
+            .meta_query(&format!(
+                "SELECT column_name FROM information_schema.columns WHERE table_catalog = current_database() \
+                 AND table_schema = {} AND table_name = {} AND is_hidden = 'YES'",
+                lit(&schema),
+                lit(&d.table.name)
+            ))
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|r| r.into_iter().next().flatten())
+            .collect();
+        if !hidden.is_empty() {
+            d.columns.retain(|c| !hidden.contains(&c.name));
+            let hidden_key: Vec<String> = d.primary_key.iter().filter(|k| hidden.contains(k)).cloned().collect();
+            d.primary_key.retain(|k| !hidden.contains(k));
+            if d.primary_key.is_empty() && hidden_key.len() == 1 {
+                d.rowid = hidden_key.into_iter().next();
+            }
+        }
+        if d.row_estimate.is_none() {
+            d.row_estimate = self.cockroach_estimates(&schema, Some(&d.table.name)).await.into_values().next();
+        }
+    }
+
+    /// Row estimates by table from CockroachDB's statistics (`SHOW TABLES`). It says 0 for a table it has
+    /// no statistics for yet (they are gathered a little after the table fills), so 0 counts as unknown.
+    async fn cockroach_estimates(&self, schema: &str, table: Option<&str>) -> HashMap<String, u64> {
+        let Some(db) = self.info.database.as_deref().filter(|d| !d.is_empty()) else { return HashMap::new() };
+        let sql = format!(
+            "SELECT table_name, estimated_row_count::text FROM [SHOW TABLES FROM {}.{}]{}",
+            Dialect::Postgres.ident(db),
+            Dialect::Postgres.ident(schema),
+            table.map(|t| format!(" WHERE table_name = {}", lit(t))).unwrap_or_default()
+        );
+        self.meta_query(&sql)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|r| {
+                let name = r.first().cloned().flatten()?;
+                let n: u64 = r.get(1).cloned().flatten()?.parse().ok()?;
+                (n > 0).then_some((name, n))
+            })
+            .collect()
+    }
+
+    /// CockroachDB's own `SHOW CREATE` for a table, view or sequence (its `pg_get_viewdef` can answer for
+    /// another schema's view of the same name).
+    async fn show_create(&self, name: &str) -> anyhow::Result<String> {
+        let rows = self.meta_query(&format!("SHOW CREATE {name}")).await?;
+        let ddl = rows.first().and_then(|r| r.get(1).cloned().flatten()).unwrap_or_default();
+        Ok(ddl.trim_end().to_string())
+    }
+
     async fn ddl(&self, d: &TableDetails, oid: &str, relkind: &str, partkey: Option<&str>) -> anyhow::Result<String> {
         let name = Dialect::Postgres.qualified(&d.table);
+        if self.flavor == Flavor::Cockroach {
+            return self.show_create(&name).await;
+        }
         if relkind == "v" || relkind == "m" {
             let rows = self.meta_query(&format!("SELECT pg_get_viewdef({oid}, true)")).await?;
             let body = rows.first().and_then(|r| r.first().cloned().flatten()).unwrap_or_default();
@@ -712,6 +823,14 @@ impl PgDriver {
     }
 }
 
+/// The server refused a prepared statement because the text holds several; the simple protocol runs them.
+fn several_statements(e: &DbError) -> bool {
+    // PostgreSQL: "cannot insert multiple commands into a prepared statement".
+    (e.code.as_deref() == Some("42601") && e.message.contains("multiple commands"))
+        // CockroachDB: "prepared statement had 2 statements, expected 1".
+        || (e.message.starts_with("prepared statement had ") && e.message.ends_with("statements, expected 1"))
+}
+
 fn affected_rows(tag: &str) -> Option<u64> {
     let mut parts = tag.split_whitespace();
     let verb = parts.next()?;
@@ -735,14 +854,36 @@ fn trigger_timing(def: &str) -> Option<String> {
     Some(def[start..end].to_string())
 }
 
-fn system_schema(name: &str) -> bool {
-    name == "pg_catalog" || name == "information_schema" || name.starts_with("pg_toast") || name.starts_with("pg_temp")
+/// "CockroachDB 26.4.2" from the `crdb_version` it reports ("CockroachDB CCL v26.4.2 (aarch64-…)").
+fn cockroach_version(reported: &str) -> String {
+    match reported
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix('v').filter(|v| v.starts_with(|c: char| c.is_ascii_digit())))
+    {
+        Some(v) => format!("CockroachDB {v}"),
+        None => "CockroachDB".to_string(),
+    }
+}
+
+/// CockroachDB puts no position on a syntax error; its detail shows the statement up to the failing line
+/// and a caret under the spot (counted in bytes). The 1-based character position in `sql`, when the
+/// detail is that and matches the statement.
+fn caret_position(sql: &str, detail: &str) -> Option<usize> {
+    let shown = detail.strip_prefix("source SQL:\n")?;
+    let (lines, caret) = shown.trim_end_matches('\n').rsplit_once('\n')?;
+    let column = caret.strip_suffix('^').filter(|pad| pad.bytes().all(|b| b == b' '))?.len();
+    let line_start = lines.rfind('\n').map_or(0, |i| i + 1);
+    let offset = line_start + column;
+    if !sql.starts_with(lines) || offset > sql.len() || !sql.is_char_boundary(offset) {
+        return None;
+    }
+    Some(sql[..offset].chars().count() + 1)
 }
 
 #[async_trait]
 impl Driver for PgDriver {
     fn kind(&self) -> DbKind {
-        DbKind::Postgres
+        self.kind
     }
 
     fn info(&self) -> ServerInfo {
@@ -752,7 +893,7 @@ impl Driver for PgDriver {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             dialect: Dialect::Postgres,
-            object_kinds: vec![
+            object_kinds: [
                 ObjectKind::Table,
                 ObjectKind::View,
                 ObjectKind::MaterializedView,
@@ -763,7 +904,11 @@ impl Driver for PgDriver {
                 ObjectKind::Type,
                 ObjectKind::Index,
                 ObjectKind::Trigger,
-            ],
+            ]
+            .into_iter()
+            // CockroachDB has no foreign tables.
+            .filter(|k| self.flavor == Flavor::Postgres || *k != ObjectKind::ForeignTable)
+            .collect(),
             edit: !self.info.read_only,
             transactions: true,
             explain: Some("EXPLAIN "),
@@ -778,7 +923,7 @@ impl Driver for PgDriver {
                    count(*) FILTER (WHERE relkind IN ('r','p')) AS t, count(*) FILTER (WHERE relkind = 'v') AS v, \
                    count(*) FILTER (WHERE relkind = 'm') AS m, count(*) FILTER (WHERE relkind = 'f') AS f, \
                    count(*) FILTER (WHERE relkind = 'S') AS s, count(*) FILTER (WHERE relkind IN ('i','I')) AS i \
-                   FROM pg_class WHERE NOT relispartition GROUP BY relnamespace), \
+                   FROM pg_class WHERE NOT coalesce(relispartition, false) GROUP BY relnamespace), \
                  fn AS (SELECT pronamespace AS ns, count(*) FILTER (WHERE prokind <> 'p') AS f, count(*) FILTER (WHERE prokind = 'p') AS p \
                    FROM pg_proc GROUP BY pronamespace), \
                  tg AS (SELECT c.relnamespace AS ns, count(*) AS n FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
@@ -818,7 +963,7 @@ impl Driver for PgDriver {
                     .enumerate()
                     .map(|(i, k)| (*k, r.get(i + 1).cloned().flatten().and_then(|s| s.parse().ok())))
                     .collect();
-                SchemaSummary { system: system_schema(&name), name, counts }
+                SchemaSummary { system: self.flavor.system_schema(&name), name, counts }
             })
             .collect();
         // Default schema first, then user schemas, then system ones.
@@ -846,7 +991,7 @@ impl Driver for PgDriver {
             format!(
                 "SELECT c.relname, c.reltuples::bigint::text, d.description, NULL FROM pg_class c \
                  LEFT JOIN pg_description d ON d.objoid = c.oid AND d.classoid = 'pg_class'::regclass AND d.objsubid = 0 \
-                 WHERE c.relnamespace = {ns} AND c.relkind IN ({kinds}) AND NOT c.relispartition{} ORDER BY c.relname{limit}",
+                 WHERE c.relnamespace = {ns} AND c.relkind IN ({kinds}) AND NOT coalesce(c.relispartition, false){} ORDER BY c.relname{limit}",
                 filter.replace("{col}", "c.relname")
             )
         };
@@ -886,6 +1031,11 @@ impl Driver for PgDriver {
             _ => return Ok(Vec::new()),
         };
         let rows = self.meta_query(&sql).await?;
+        let estimates = if self.flavor == Flavor::Cockroach && matches!(kind, ObjectKind::Table) {
+            self.cockroach_estimates(&schema, None).await
+        } else {
+            HashMap::new()
+        };
         Ok(rows
             .into_iter()
             .map(|r| {
@@ -903,7 +1053,11 @@ impl Driver for PgDriver {
                     }
                     ObjectKind::Type => o.detail = g(3),
                     _ => {
-                        o.row_estimate = g(1).and_then(|s| s.parse::<i64>().ok()).filter(|n| *n >= 0).map(|n| n as u64)
+                        o.row_estimate = g(1)
+                            .and_then(|s| s.parse::<i64>().ok())
+                            .filter(|n| *n >= 0)
+                            .map(|n| n as u64)
+                            .or_else(|| estimates.get(&o.name).copied())
                     }
                 }
                 o
@@ -969,6 +1123,10 @@ impl Driver for PgDriver {
                 "SELECT pg_get_indexdef(c.oid) || ';' FROM pg_class c WHERE c.relnamespace = {ns} AND c.relname = {}",
                 lit(&obj.name)
             ),
+            Some(ObjectKind::Sequence) if self.flavor == Flavor::Cockroach => {
+                let name = Dialect::Postgres.qualified(&TableRef::new(Some(&schema), obj.name.clone()));
+                return Ok(Some(self.show_create(&name).await?));
+            }
             Some(ObjectKind::Sequence) => format!(
                 "SELECT format('CREATE SEQUENCE %s.%s AS %s INCREMENT %s MINVALUE %s MAXVALUE %s START %s CACHE %s%s;', \
                  quote_ident(schemaname), quote_ident(sequencename), data_type, increment_by, min_value, max_value, start_value, cache_size, \
@@ -1111,5 +1269,38 @@ mod tests {
                 .as_deref(),
             Some("BEFORE INSERT OR UPDATE")
         );
+    }
+
+    #[test]
+    fn cockroach() {
+        assert_eq!(
+            cockroach_version("CockroachDB CCL v26.4.2 (aarch64-unknown-linux-gnu, built 2026/12/03, go1.26.10)"),
+            "CockroachDB 26.4.2"
+        );
+        assert_eq!(cockroach_version("CockroachDB OSS v23.1.0"), "CockroachDB 23.1.0");
+        assert_eq!(cockroach_version("something else"), "CockroachDB");
+        assert!(Flavor::Cockroach.system_schema("crdb_internal") && !Flavor::Postgres.system_schema("crdb_internal"));
+        assert!(Flavor::Postgres.system_schema("pg_catalog") && !Flavor::Cockroach.system_schema("public"));
+        let e = |m: &str| DbError::new(m).with_code("42601");
+        assert!(several_statements(&e("prepared statement had 2 statements, expected 1")));
+        assert!(several_statements(&e("cannot insert multiple commands into a prepared statement")));
+        assert!(!several_statements(&e("syntax error at or near \"x\"")));
+    }
+
+    #[test]
+    fn caret() {
+        let detail = |shown: &str| format!("source SQL:\n{shown}");
+        // One line; the caret counts bytes, the position counts characters (1-based).
+        let sql = "select 'héllo', 2 frm x";
+        assert_eq!(caret_position(sql, &detail("select 'héllo', 2 frm x\n                       ^")), Some(23));
+        // The failing line is the last one shown.
+        let sql = "select 1,\n  2 frm x\n  where true";
+        assert_eq!(caret_position(sql, &detail("select 1,\n  2 frm x\n        ^")), Some(19));
+        // At the very start.
+        assert_eq!(caret_position("selec 1", &detail("selec 1\n^")), Some(1));
+        // Anything else is left alone.
+        assert_eq!(caret_position("select 1", "some other detail"), None);
+        assert_eq!(caret_position("select 2", &detail("select 1\n^")), None);
+        assert_eq!(caret_position("select 1", &detail("select 1\n  x^")), None);
     }
 }
