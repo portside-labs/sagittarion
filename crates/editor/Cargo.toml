@@ -1,0 +1,15 @@
+[package]
+name = "sag-editor"
+description = "Sagittarion's SQL editor widget: highlighting, completion, statement-at-cursor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sag-core.workspace = true
+egui.workspace = true
+
+[dev-dependencies]
+eframe.workspace = true
+egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }

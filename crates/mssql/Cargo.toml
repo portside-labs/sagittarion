@@ -1,0 +1,23 @@
+[package]
+name = "sag-mssql"
+description = "Sagittarion driver for Microsoft SQL Server and Azure SQL (TDS via tiberius, rustls)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sag-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+parking_lot.workspace = true
+rustls.workspace = true
+tokio = { version = "1", features = ["rt", "net", "time", "macros", "sync"] }
+tokio-util = { workspace = true, features = ["compat"] }
+tracing.workspace = true
+# rustls only: no OpenSSL / native-tls anywhere.
+tiberius = { version = "0.13", default-features = false, features = ["rustls", "tds73", "tds80", "sql-browser-tokio"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }

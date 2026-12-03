@@ -1,0 +1,23 @@
+[package]
+name = "sag-duckdb"
+description = "Sagittarion DuckDB driver: bundled DuckDB, Arrow streaming into the columnar result store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sag-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+parking_lot.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+# `bundled` compiles DuckDB itself (several minutes); parquet and json are the extensions people expect
+# from an SQL editor and are linked in so they work offline.
+duckdb = { version = "1.20001.0", features = ["bundled", "parquet", "json"] }
+chrono = { version = "0.4.40", default-features = false, features = ["std"] }
+chrono-tz = "0.10.3"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }

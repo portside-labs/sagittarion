@@ -1,0 +1,17 @@
+[package]
+name = "sag-mysql"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sag-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "tls12", "ring", "client_ed25519"] }
+rustls.workspace = true
+rustls-native-certs.workspace = true

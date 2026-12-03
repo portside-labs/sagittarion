@@ -1,0 +1,18 @@
+[package]
+name = "sag-odbc"
+description = "Sagittarion ODBC driver: the system driver manager loaded at runtime, block cursors into the columnar result store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sag-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+parking_lot.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+# The driver manager (unixODBC, iODBC, odbc32.dll) is opened at runtime, so the app starts and runs
+# without one installed.
+libloading = "0.8.9"

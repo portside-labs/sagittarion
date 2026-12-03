@@ -2,105 +2,142 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
-
-# The on-device privacy model runs on the CPU; skip onnxruntime-node's CUDA download (Linux x64, several hundred MB).
-env:
-  ONNXRUNTIME_NODE_INSTALL: skip
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
 jobs:
-  test:
-    name: Typecheck and integration tests
+  check:
+    name: Build and unit tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libx11-dev libgl1-mesa-dev mesa-vulkan-drivers
+      - name: Formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Integration tests read server URLs from SAG_TEST_* variables and pass without doing anything when
+      # they are unset, so this runs every unit test, the embedded databases (SQLite, DuckDB), the grid and
+      # editor widget tests (rendered with wgpu; Linux uses Mesa's software Vulkan driver) and the app's
+      # end-to-end UI test.
+      - name: Tests
+        run: cargo test --workspace --locked
+
+  servers:
+    name: Integration tests against real servers
     runs-on: ubuntu-latest
     services:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: test
-          POSTGRES_PASSWORD: secret
-          POSTGRES_DB: app
-        ports:
-          - 5432:5432
+          POSTGRES_USER: sag
+          POSTGRES_PASSWORD: sagpass
+          POSTGRES_DB: sagdb
+        ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U test -d app"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      # These jobs never launch Electron, so skip the ~100 MB binary download.
-      ELECTRON_SKIP_BINARY_DOWNLOAD: 1
-      PG_URL: postgres://test:secret@127.0.0.1:5432/app
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - name: Integration tests against the mock SSH server
-        run: npm test
-
-  e2e:
-    name: End-to-end (Electron + Playwright)
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
+          --health-cmd "pg_isready -U sag -d sagdb" --health-interval 5s --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8.4
         env:
-          POSTGRES_USER: test
-          POSTGRES_PASSWORD: secret
-          POSTGRES_DB: app
-        ports:
-          - 5432:5432
+          MYSQL_ROOT_PASSWORD: sagpass
+          MYSQL_DATABASE: sagdb
+        ports: ["3306:3306"]
         options: >-
-          --health-cmd "pg_isready -U test -d app"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -psagpass" --health-interval 5s --health-timeout 5s
+          --health-retries 30
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: sagpass
+          MARIADB_DATABASE: sagdb
+        ports: ["3307:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s --health-timeout 5s
+          --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 20
+      clickhouse:
+        image: clickhouse/clickhouse-server:24.8
+        env:
+          CLICKHOUSE_USER: sag
+          CLICKHOUSE_PASSWORD: sagpass
+          CLICKHOUSE_DB: sagdb
+        ports: ["8123:8123"]
+        options: >-
+          --health-cmd "wget -qO- http://127.0.0.1:8123/ping" --health-interval 5s --health-timeout 5s
+          --health-retries 30
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Sag_Test_Pw1!
+        ports: ["1433:1433"]
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P 'Sag_Test_Pw1!' -Q 'select 1' || exit 1"
+          --health-interval 10s --health-timeout 5s --health-retries 30
+      libsql:
+        image: ghcr.io/tursodatabase/libsql-server:latest
+        ports: ["8080:8080"]
     env:
-      PG_URL: postgres://test:secret@127.0.0.1:5432/app
+      SAG_TEST_PG: postgres://sag:sagpass@127.0.0.1:5432/sagdb
+      SAG_TEST_MYSQL_URL: mysql://root:sagpass@127.0.0.1:3306/sagdb
+      SAG_TEST_MARIADB_URL: mysql://root:sagpass@127.0.0.1:3307/sagdb
+      SAG_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      SAG_TEST_CLICKHOUSE_URL: http://sag:sagpass@127.0.0.1:8123/sagdb
+      SAG_TEST_MONGO_URL: mongodb://127.0.0.1:27017/?directConnection=true
+      SAG_TEST_MSSQL_URL: mssql://sa:Sag_Test_Pw1!@127.0.0.1:1433/master
+      SAG_TEST_TURSO_URL: http://127.0.0.1:8080
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: npm
-      - name: Cache Electron binaries
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/electron
-          key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-      - run: npm ci
-      - name: Install a virtual display
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
-      - name: Allow Chromium's sandbox on Ubuntu 24.04
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Build the app and drive it with Playwright
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1400x900x24" npm run test:e2e
-      - name: Upload screenshots
-        uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: e2e-screenshots
-          path: test/e2e/artifacts/
-          if-no-files-found: ignore
-
-  docker:
-    name: Real OpenSSH servers (Docker)
-    runs-on: ubuntu-latest
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: 1
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - name: Build Alpine sshd images and run the suite
-        run: npm run test:docker
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      # Transactions (used when applying edits) need a replica set, which service containers can't initiate.
+      - name: Start a single-node MongoDB replica set
+        run: |
+          docker run -d --name sag-test-mongo -p 27017:27017 mongo:7 --replSet rs0 --bind_ip_all
+          for i in $(seq 1 60); do
+            docker exec sag-test-mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' && break
+            sleep 1
+          done
+          docker exec sag-test-mongo mongosh --quiet --eval \
+            'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
+          for i in $(seq 1 60); do
+            [ "$(docker exec sag-test-mongo mongosh --quiet --eval 'db.hello().isWritablePrimary')" = "true" ] && break
+            sleep 1
+          done
+      - name: ODBC (unixODBC + SQLite ODBC driver)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq unixodbc libsqliteodbc
+          echo "SAG_TEST_ODBC_CONN=Driver=SQLite3;Database=$RUNNER_TEMP/odbc.db" >> "$GITHUB_ENV"
+      - name: Driver tests
+        run: >-
+          cargo test --locked --release -p sag-postgres -p sag-mysql -p sag-redis -p sag-clickhouse -p sag-mongodb
+          -p sag-mssql -p sag-turso -p sag-snowflake -p sag-odbc -p sag-sqlite -p sag-duckdb --no-fail-fast -- --test-threads 4
