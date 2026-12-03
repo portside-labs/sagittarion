@@ -4,3 +4,4 @@
 /crates/*/snapshots/
 .DS_Store
 /demo/
+__pycache__/

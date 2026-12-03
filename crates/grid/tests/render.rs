@@ -90,6 +90,7 @@ fn click(h: &mut Harness<'_, Scene>, pos: Pos2, button: PointerButton, modifiers
 
 #[test]
 fn top_of_fifty_million_rows() {
+    let _gpu = common::gpu_turn();
     let mut h = harness(Vec2::new(1100.0, 560.0), Scene::new(SyntheticModel::new(50_000_000)));
     // Select a cell (gives the grid focus) and leave the pointer over another row.
     click(&mut h, pos2(330.0, 8.0 + 26.0 + 2.5 * 26.0), PointerButton::Primary, Modifiers::NONE);
@@ -101,6 +102,7 @@ fn top_of_fifty_million_rows() {
 
 #[test]
 fn far_down_with_ranges() {
+    let _gpu = common::gpu_turn();
     let mut scene = Scene::new(SyntheticModel::new(50_000_000));
     scene.sort = Some((0, true));
     scene.state.set_scroll_position(RowScroll::new(49_999_985, 0.0));
@@ -118,6 +120,7 @@ fn far_down_with_ranges() {
 
 #[test]
 fn editable_with_staged_changes() {
+    let _gpu = common::gpu_turn();
     let mut model = EditableModel::new();
     model.apply(&GridEvent::CommitEdit { row: 1, col: 3, text: "1520.75".into() });
     model.apply(&GridEvent::CommitEdit { row: 2, col: 4, text: "maybe".into() });
@@ -166,6 +169,7 @@ fn editable_with_staged_changes() {
 
 #[test]
 fn horizontal_scroll_and_whole_rows() {
+    let _gpu = common::gpu_turn();
     let mut scene = Scene::new(SyntheticModel::new(1_234_567));
     scene.state.set_scroll_x(1400.0);
     scene.state.set_scroll_position(RowScroll::new(400, 13.0));
@@ -193,6 +197,7 @@ fn horizontal_scroll_and_whole_rows() {
 
 #[test]
 fn context_menu_and_small_result() {
+    let _gpu = common::gpu_turn();
     let mut scene = Scene::new(SyntheticModel::with_columns(9, 300));
     scene.sort = Some((2, false));
     let mut h = harness(Vec2::new(1000.0, 420.0), scene);
@@ -204,6 +209,7 @@ fn context_menu_and_small_result() {
 
 #[test]
 fn empty_result() {
+    let _gpu = common::gpu_turn();
     let mut h = harness(Vec2::new(700.0, 240.0), Scene::new(SyntheticModel::new(0)));
     save(&mut h, "empty");
 }

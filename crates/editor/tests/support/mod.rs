@@ -160,3 +160,11 @@ pub fn big_script(bytes: usize) -> String {
     }
     s
 }
+
+/// Tests that render hold this for their whole run, so they take turns: every harness that renders makes
+/// its own Vulkan instance, and the Vulkan loader on Linux crashes when several threads create or drop
+/// instances at once (seen in CI with Mesa's software driver).
+pub fn gpu_turn() -> std::sync::MutexGuard<'static, ()> {
+    static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    GPU.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}

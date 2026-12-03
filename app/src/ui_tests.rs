@@ -65,6 +65,14 @@ fn snapshots() -> bool {
     std::env::var("SAG_UI_SNAPSHOTS").is_ok_and(|v| v == "1")
 }
 
+/// With snapshots on, every test renders and holds this for its whole run, so they take turns: each
+/// harness makes its own Vulkan instance, and the Vulkan loader on Linux crashes when several threads
+/// create or drop instances at once.
+fn gpu_turn() -> Option<std::sync::MutexGuard<'static, ()>> {
+    static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    snapshots().then(|| GPU.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+
 fn harness(store: Store) -> Harness<'static, SagApp> {
     let mut b = Harness::builder()
         .with_size(vec2(1360.0, 860.0))
@@ -110,6 +118,7 @@ fn save(h: &mut Harness<'static, SagApp>, name: &str) {
 
 #[test]
 fn connect_query_and_browse() {
+    let _gpu = gpu_turn();
     let dir = scratch("e2e");
     let db = dir.join("demo.db");
     make_db(&db);
@@ -271,6 +280,7 @@ fn click_at(h: &mut Harness<'static, SagApp>, pos: egui::Pos2) {
 /// A sheet of every database's badge at the sizes the app uses, at 1× and 2× (snapshots only).
 #[test]
 fn kind_badges() {
+    let _gpu = gpu_turn();
     if !snapshots() {
         return;
     }
@@ -309,6 +319,7 @@ fn save_ui(h: &mut Harness<'_>, name: &str) {
 /// (snapshots only).
 #[test]
 fn title_bar() {
+    let _gpu = gpu_turn();
     if !snapshots() {
         return;
     }
@@ -358,6 +369,7 @@ fn title_bar() {
 /// `SAG_STRESS_PG=host:port:user:database` (`docs/stress-schema.sql` builds one).
 #[test]
 fn big_schema_tree() {
+    let _gpu = gpu_turn();
     let Ok(target) = std::env::var("SAG_STRESS_PG") else { return };
     let parts: Vec<&str> = target.split(':').collect();
     let dir = scratch("big-tree");
@@ -439,6 +451,7 @@ fn big_schema_tree() {
 /// Saving a query to the library, finding it in the Saved view, opening it and saving changes.
 #[test]
 fn saved_queries() {
+    let _gpu = gpu_turn();
     let dir = scratch("saved");
     let db = dir.join("demo.db");
     make_db(&db);
@@ -537,6 +550,7 @@ fn saved_queries() {
 /// the sidebar as a script that replaces it, in the same tab each time.
 #[test]
 fn routines_and_triggers() {
+    let _gpu = gpu_turn();
     let dir = scratch("defs");
     let db = dir.join("demo.db");
     make_db(&db);
@@ -623,6 +637,7 @@ fn routines_and_triggers() {
 /// than drawn over each other, and the whole story in the tooltip.
 #[test]
 fn long_columns_in_the_tree() {
+    let _gpu = gpu_turn();
     let dir = scratch("long-columns");
     let db = dir.join("videos.db");
     let mut c = ConnectionConfig::new(DbKind::Sqlite);

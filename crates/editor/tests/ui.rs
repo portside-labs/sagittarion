@@ -405,6 +405,7 @@ fn find_and_replace() {
 
 #[test]
 fn snapshot_postgres() {
+    let _gpu = support::gpu_turn();
     let mut h = harness_with(support::SAMPLE, Dialect::Postgres, FakeSource::new(None, None), vec2(760.0, 640.0));
     caret(&mut h, support::SAMPLE.find("JOIN orders").unwrap() + 3);
     snapshot(&mut h, "postgres");
@@ -412,6 +413,7 @@ fn snapshot_postgres() {
 
 #[test]
 fn snapshot_dialects() {
+    let _gpu = support::gpu_turn();
     for d in [Dialect::MySql, Dialect::TSql, Dialect::Mongo, Dialect::Redis] {
         let src = support::sample_for(d);
         let mut h = harness_with(src, d, FakeSource::new(None, None), vec2(620.0, 160.0));
@@ -422,6 +424,7 @@ fn snapshot_dialects() {
 
 #[test]
 fn snapshot_completion_popup() {
+    let _gpu = support::gpu_turn();
     let src = "select  from users u join orders o on o.user_id = u.id";
     let mut h = harness_with(src, Dialect::Postgres, FakeSource::new(None, None), vec2(640.0, 300.0));
     caret(&mut h, 7);
@@ -438,6 +441,7 @@ fn snapshot_completion_popup() {
 
 #[test]
 fn snapshot_error_marker() {
+    let _gpu = support::gpu_turn();
     let src = "select *\nfrom users\nwher id = 1;";
     let mut h = harness_with(src, Dialect::Postgres, FakeSource::new(None, None), vec2(520.0, 200.0));
     let pos = src.chars().count() - "wher id = 1;".chars().count();
@@ -452,6 +456,7 @@ fn snapshot_error_marker() {
 
 #[test]
 fn snapshot_find_bar() {
+    let _gpu = support::gpu_turn();
     let src = support::SAMPLE;
     let mut h = harness_with(src, Dialect::Postgres, FakeSource::new(None, None), vec2(760.0, 420.0));
     caret(&mut h, 0);
@@ -462,6 +467,7 @@ fn snapshot_find_bar() {
 
 #[test]
 fn snapshot_placeholder_and_big_script() {
+    let _gpu = support::gpu_turn();
     let mut h = harness_with("", Dialect::Postgres, FakeSource::new(None, None), vec2(480.0, 120.0));
     h.state_mut().placeholder = Some("Write a query… (Cmd/Ctrl+Enter runs it)".into());
     h.run_steps(2);
