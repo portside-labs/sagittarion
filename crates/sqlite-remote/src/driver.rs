@@ -18,7 +18,7 @@ const ROWID_NAMES: [&str; 3] = ["rowid", "oid", "_rowid_"];
 /// What keeps the helper running.
 pub(crate) enum Process {
     Ssh { _session: Arc<sag_ssh::SshSession>, status: sag_ssh::ExecStatus },
-    Local { child: Mutex<Option<tokio::process::Child>> },
+    Local { child: Box<Mutex<Option<tokio::process::Child>>> },
 }
 
 /// An SQLite file opened by the helper.

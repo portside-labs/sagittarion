@@ -187,7 +187,7 @@ pub async fn connect_local_process(config: &ConnectionConfig, python: &str) -> a
     });
     let diagnostics: Diagnostics = Arc::new(move || String::from_utf8_lossy(&tail.lock()).trim().to_string());
     let client = AgentClient::start(stdout, stdin, &token, Some(agent_preamble()), diagnostics, READY_TIMEOUT).await?;
-    let process = driver::Process::Local { child: parking_lot::Mutex::new(Some(child)) };
+    let process = driver::Process::Local { child: Box::new(parking_lot::Mutex::new(Some(child))) };
     Ok(Arc::new(RemoteSqlite::open(client, process, config, "this computer", python).await?))
 }
 

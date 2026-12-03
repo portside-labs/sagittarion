@@ -68,7 +68,7 @@ async fn types_and_values() {
         &d,
         "SELECT 1::int2 AS a, 2::int4 AS b, 9223372036854775807::int8 AS c, 1.5::float8 AS d, true AS e, \
          12345678901234567890.123::numeric AS f, 'hé'::text AS g, '\\xdeadbeef'::bytea AS h, NULL::int AS i, \
-         '2024-01-02 03:04:05+00'::timestamptz AS j, '{\"k\": [1,2]}'::jsonb AS k, ARRAY[1,2,3] AS l, \
+         '2024-01-02 12:04:05+00'::timestamptz AS j, '{\"k\": [1,2]}'::jsonb AS k, ARRAY[1,2,3] AS l, \
          'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid AS m, 'NaN'::float8 AS n",
         None,
     )

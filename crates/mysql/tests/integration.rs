@@ -59,6 +59,11 @@ async fn run_ctx(d: &Arc<dyn Driver>, sql: &str, max_rows: Option<u64>) -> (Arc<
     (run, res)
 }
 
+/// The database the URL names, which the tests create their tables in.
+fn database(d: &Arc<dyn Driver>) -> String {
+    d.info().database.clone().expect("the test URL names a database")
+}
+
 async fn exec(d: &Arc<dyn Driver>, sql: &str) {
     let (_, res) = run_ctx(d, sql, None).await;
     res.unwrap_or_else(|e| panic!("{sql}: {e:#}"));
@@ -106,6 +111,7 @@ async fn connects_and_reports_version() {
 #[tokio::test(flavor = "multi_thread")]
 async fn typed_results() {
     for d in drivers().await {
+        let db = database(&d);
         exec(&d, "DROP TABLE IF EXISTS sag_it_types").await;
         exec(
             &d,
@@ -172,7 +178,7 @@ async fn typed_results() {
         assert_eq!(id.nullable, Some(false));
         assert_eq!(
             id.source,
-            Some(ColumnSource { table: TableRef::new(Some("sagtest"), "sag_it_types"), column: "id".into() })
+            Some(ColumnSource { table: TableRef::new(Some(db.as_str()), "sag_it_types"), column: "id".into() })
         );
         assert!(rs.columns[col("ti")].nullable.unwrap());
 
@@ -196,6 +202,7 @@ async fn typed_results() {
 #[tokio::test(flavor = "multi_thread")]
 async fn statements_without_rows_and_several_results() {
     for d in drivers().await {
+        let db = database(&d);
         let v = label(&d);
         exec(&d, "DROP TABLE IF EXISTS sag_it_dml").await;
         exec(&d, "CREATE TABLE sag_it_dml (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(10))").await;
@@ -237,8 +244,8 @@ async fn statements_without_rows_and_several_results() {
         assert_eq!(d.info().database.as_deref(), Some("mysql"));
         let cat = d.catalog().await.unwrap();
         assert_eq!(cat.default_schema.as_deref(), Some("mysql"));
-        exec(&d, "USE sagtest").await;
-        assert_eq!(d.info().database.as_deref(), Some("sagtest"));
+        exec(&d, &format!("USE `{db}`")).await;
+        assert_eq!(d.info().database.as_deref(), Some(db.as_str()));
         exec(&d, "DROP PROCEDURE sag_it_proc").await;
         exec(&d, "DROP TABLE sag_it_dml").await;
     }
@@ -379,6 +386,7 @@ async fn abandoned_statement_is_recovered() {
 #[tokio::test(flavor = "multi_thread")]
 async fn metadata() {
     for d in drivers().await {
+        let db = database(&d);
         let v = label(&d);
         let mariadb = d.kind() == DbKind::MariaDb;
         for sql in [
@@ -405,7 +413,7 @@ async fn metadata() {
         let t0 = Instant::now();
         let cat = d.catalog().await.unwrap();
         let catalog_time = t0.elapsed();
-        let s = cat.schemas.iter().find(|s| s.name == "sagtest").expect("sagtest");
+        let s = cat.schemas.iter().find(|s| s.name == db).expect("the test database is listed");
         assert!(!s.system);
         assert!(s.count(ObjectKind::Table).unwrap() >= 2, "{v}: {s:?}");
         assert!(s.count(ObjectKind::View).unwrap() >= 1);
@@ -415,11 +423,11 @@ async fn metadata() {
         assert!(s.count(ObjectKind::Other).unwrap() >= 1, "events");
         assert!(cat.schemas.iter().any(|s| s.name == "mysql" && s.system));
         assert!(cat.schemas.iter().any(|s| s.name == "information_schema" && s.system));
-        assert_eq!(cat.default_schema.as_deref(), Some("sagtest"));
+        assert_eq!(cat.default_schema.as_deref(), Some(db.as_str()));
 
         let list = |kind, filter: Option<&str>| {
             let req = ListRequest {
-                schema: Some("sagtest".into()),
+                schema: Some(db.clone()),
                 kind: Some(kind),
                 filter: filter.map(str::to_string),
                 limit: None,
@@ -448,7 +456,7 @@ async fn metadata() {
         assert!(events[0].detail.as_deref().unwrap().starts_with("event"));
 
         let t0 = Instant::now();
-        let td = d.table_details(&TableRef::new(Some("sagtest"), "sag_it_meta")).await.unwrap();
+        let td = d.table_details(&TableRef::new(Some(db.as_str()), "sag_it_meta")).await.unwrap();
         let details_time = t0.elapsed();
         assert_eq!(td.kind, Some(ObjectKind::Table));
         assert_eq!(td.primary_key, ["id", "code"], "{v}");
@@ -478,24 +486,23 @@ async fn metadata() {
         assert_eq!(td.comment.as_deref(), Some("meta table"));
         assert!(td.extra.iter().any(|(k, v)| k == "Engine" && v == "InnoDB"), "{:?}", td.extra);
 
-        let child = d.table_details(&TableRef::new(Some("sagtest"), "sag_it_meta_child")).await.unwrap();
+        let child = d.table_details(&TableRef::new(Some(db.as_str()), "sag_it_meta_child")).await.unwrap();
         assert_eq!(child.foreign_keys.len(), 1);
         let fk = &child.foreign_keys[0];
         assert_eq!(fk.name, "fk_meta");
         assert_eq!(fk.columns, ["mid", "mcode"]);
         assert_eq!(fk.ref_columns, ["id", "code"]);
-        assert_eq!(fk.ref_table, TableRef::new(Some("sagtest"), "sag_it_meta"));
+        assert_eq!(fk.ref_table, TableRef::new(Some(db.as_str()), "sag_it_meta"));
         assert_eq!(fk.on_delete.as_deref(), Some("CASCADE"));
 
         let view = d.table_details(&TableRef::new(None, "sag_it_meta_v")).await.unwrap();
         assert_eq!(view.kind, Some(ObjectKind::View));
         assert_eq!(view.columns.len(), 2);
         assert!(view.ddl.as_deref().unwrap().contains("VIEW"), "{v}");
-        assert!(d.table_details(&TableRef::new(Some("sagtest"), "sag_it_nope")).await.is_err());
+        assert!(d.table_details(&TableRef::new(Some(db.as_str()), "sag_it_nope")).await.is_err());
 
         let def = |kind, name: &str| {
-            let obj =
-                ObjectRef { kind: Some(kind), schema: Some("sagtest".into()), name: name.into(), ..Default::default() };
+            let obj = ObjectRef { kind: Some(kind), schema: Some(db.clone()), name: name.into(), ..Default::default() };
             let d = d.clone();
             async move { d.definition(&obj).await.unwrap().unwrap_or_default() }
         };
@@ -553,11 +560,12 @@ async fn metadata_works_while_a_query_streams() {
 #[tokio::test(flavor = "multi_thread")]
 async fn apply_saves_edits_atomically() {
     for d in drivers().await {
+        let db = database(&d);
         let v = label(&d);
         exec(&d, "DROP TABLE IF EXISTS sag_it_apply").await;
         exec(&d, "CREATE TABLE sag_it_apply (id INT PRIMARY KEY, name VARCHAR(50), note TEXT)").await;
         exec(&d, "INSERT INTO sag_it_apply VALUES (1, 'one', NULL), (2, 'two', NULL), (3, 'three', NULL)").await;
-        let t = TableRef::new(Some("sagtest"), "sag_it_apply");
+        let t = TableRef::new(Some(db.as_str()), "sag_it_apply");
         let key = |id: i64| vec![("id".to_string(), Value::Int(id))];
         let changes = vec![
             Change::Update {
@@ -729,7 +737,7 @@ async fn tls_modes() {
 
     // Client certificates: a user that requires one.
     exec(&d, "CREATE USER IF NOT EXISTS 'sag_x509'@'%' IDENTIFIED BY 'x509pw' REQUIRE X509").await;
-    exec(&d, "GRANT SELECT ON sagtest.* TO 'sag_x509'@'%'").await;
+    exec(&d, &format!("GRANT SELECT ON `{}`.* TO 'sag_x509'@'%'", base.database)).await;
     let mut c = with(SslMode::VerifyCa, &ca);
     c.user = "sag_x509".into();
     c.secrets.password = Some("x509pw".into());

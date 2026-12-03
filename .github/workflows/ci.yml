@@ -140,4 +140,4 @@ jobs:
       - name: Driver tests
         run: >-
           cargo test --locked --release -p sag-postgres -p sag-mysql -p sag-redis -p sag-clickhouse -p sag-mongodb
-          -p sag-mssql -p sag-turso -p sag-snowflake -p sag-odbc -p sag-sqlite -p sag-duckdb -- --test-threads 4
+          -p sag-mssql -p sag-turso -p sag-snowflake -p sag-odbc -p sag-sqlite -p sag-duckdb --no-fail-fast -- --test-threads 4
