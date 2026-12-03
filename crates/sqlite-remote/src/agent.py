@@ -25,6 +25,8 @@ Two lanes: "main" (the user's statements, edits; its connection owns transaction
 and structure queries on a second, read-only connection, so they are not stuck behind a long query).
 Meta requests run on the main lane when it is idle or inside a transaction, so they see what it sees;
 otherwise on the meta connection, which mirrors the main connection's ATTACHed files (not its temp schema).
+Only the main lane touches the main connection (besides interrupting it): with some SQLite builds even
+reading its transaction state from another thread waits until the statement it runs ends.
 
 "cancel" is handled by the stdin reader thread: it interrupts the statement the main lane is running.
 
@@ -75,6 +77,7 @@ state = {
     'meta_attached': {},  # name -> file, as mirrored on the meta connection
     'job': (None, threading.Event()),  # (id, cancel event) of that request; replaced as a whole
     'cancelled': set(),   # ids cancelled before the main lane got to them
+    'tx': False,          # the main connection was in a transaction when its lane last finished a request
 }
 
 
@@ -276,6 +279,8 @@ def op_open(rid, req):
         size = None
     return {
         'path': path,
+        # The host's own path rules: a Windows host separates folders with backslashes.
+        'name': os.path.basename(path) or path,
         'readonly': readonly,
         'sqlite': sqlite3.sqlite_version,
         'python': platform.python_version(),
@@ -530,12 +535,17 @@ def error_name(e):
     return name if isinstance(name, str) else None
 
 
-def in_tx():
-    c = state['main']
-    try:
-        return bool(c is not None and c.in_transaction)
-    except Exception:
-        return False
+def in_tx(lane):
+    """Whether the main connection is in a transaction. Only the main lane asks the connection; other
+    threads get what it saw after its last request (SQLite 3.54 makes the question wait for a running
+    statement to end)."""
+    if lane == 'main':
+        c = state['main']
+        try:
+            state['tx'] = bool(c is not None and c.in_transaction)
+        except Exception:
+            state['tx'] = False
+    return state['tx']
 
 
 def handle(req, lane):
@@ -557,14 +567,14 @@ def handle(req, lane):
             result = handler(rid, req, conn) or {}
         if 'ok' not in result:
             result['ok'] = True
-        result['tx'] = in_tx()
+        result['tx'] = in_tx(lane)
         return result
     except AgentError as e:
-        return {'ok': False, 'error': str(e), 'tx': in_tx()}
+        return {'ok': False, 'error': str(e), 'tx': in_tx(lane)}
     except sqlite3.Error as e:
-        return {'ok': False, 'error': str(e), 'sqlite': True, 'code': error_name(e), 'tx': in_tx()}
+        return {'ok': False, 'error': str(e), 'sqlite': True, 'code': error_name(e), 'tx': in_tx(lane)}
     except Exception as e:
-        return {'ok': False, 'error': 'Helper failure: %s' % e, 'trace': traceback.format_exc(), 'tx': in_tx()}
+        return {'ok': False, 'error': 'Helper failure: %s' % e, 'trace': traceback.format_exc(), 'tx': in_tx(lane)}
 
 
 def to_main(main_q, req):
@@ -605,7 +615,7 @@ def main_lane(q):
                 cancelled.discard(rid)
                 state['job'] = (None, threading.Event())
                 main_done()
-                send(rid, {'ok': False, 'error': 'interrupted', 'sqlite': True, 'tx': in_tx()})
+                send(rid, {'ok': False, 'error': 'interrupted', 'sqlite': True, 'tx': in_tx('main')})
                 continue
         try:
             final = handle(req, 'main')
@@ -681,7 +691,7 @@ def reader(main_q, meta_q):
                 if req.get('id') is not None:
                     send(req.get('id'), {'ok': True})
                 continue
-            if op in META_OPS and main_busy() and not in_tx() and not state['meta_failed']:
+            if op in META_OPS and main_busy() and not in_tx('reader') and not state['meta_failed']:
                 meta_q.put(req)
             else:
                 to_main(main_q, req)

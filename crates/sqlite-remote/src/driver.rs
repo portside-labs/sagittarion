@@ -60,7 +60,7 @@ impl RemoteSqlite {
         let s = |k: &str| r.get(k).and_then(Json::as_str).unwrap_or("").to_string();
         let n = |k: &str| r.get(k).and_then(Json::as_u64);
         let full = s("path");
-        let name = full.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or(&full).to_string();
+        let name = Some(s("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| file_name(&full));
         let mut details = vec![("Path".to_string(), full.clone()), ("Host".to_string(), where_label.to_string())];
         if let Some(sz) = n("size") {
             details.push(("File size".into(), format::bytes(sz)));
@@ -468,6 +468,12 @@ fn master_of(db: &str) -> String {
     }
 }
 
+/// The last part of a path from a helper that does not name the file itself (either separator, since
+/// the host may be Windows).
+fn file_name(path: &str) -> String {
+    path.rsplit(['/', '\\']).next().filter(|n| !n.is_empty()).unwrap_or(path).to_string()
+}
+
 fn text(row: &[Value], i: usize) -> Option<String> {
     row.get(i).and_then(value_string)
 }
@@ -734,6 +740,9 @@ mod tests {
         );
         assert_eq!(master_of("main"), "\"main\".sqlite_master");
         assert_eq!(master_of("temp"), "\"temp\".sqlite_temp_master");
+        assert_eq!(file_name("/home/me/t.db"), "t.db");
+        assert_eq!(file_name("C:\\Users\\me\\t.db"), "t.db");
+        assert_eq!(file_name("t.db"), "t.db");
         let h = ColumnHeader { name: "n".into(), value_type: Some("real".into()), decl: None, src: false };
         assert_eq!(column_meta(&h, None).kind, ValueKind::Float);
         let h =
