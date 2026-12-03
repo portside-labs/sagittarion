@@ -1,0 +1,27 @@
+[package]
+name = "sag-postgres"
+description = "PostgreSQL driver for Sagittarion: a lean wire-protocol client built for streaming large results"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sag-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+memchr.workspace = true
+parking_lot.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+rustls-native-certs.workspace = true
+webpki-roots.workspace = true
+postgres-protocol = "0.6"
+fallible-iterator = "0.2"
+pkcs8 = { version = "0.10", features = ["encryption", "pem", "std"] }
+
+[dev-dependencies]
+tokio = { workspace = true }

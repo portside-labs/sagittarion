@@ -1,0 +1,18 @@
+[package]
+name = "sag-sqlite"
+description = "SQLite driver for Sagittarion (local files, bundled SQLite)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sag-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+parking_lot.workspace = true
+tokio.workspace = true
+rusqlite = { version = "0.40", features = ["bundled", "column_metadata", "column_decltype"] }
+
+[dev-dependencies]
+tokio = { workspace = true }

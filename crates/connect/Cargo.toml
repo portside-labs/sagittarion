@@ -1,0 +1,30 @@
+[package]
+name = "sag-connect"
+description = "Opens Sagittarion connections: SSH tunnels and driver dispatch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sag-core.workspace = true
+sag-ssh.workspace = true
+sag-postgres.workspace = true
+sag-sqlite.workspace = true
+sag-sqlite-remote.workspace = true
+sag-mysql.workspace = true
+sag-mongodb.workspace = true
+sag-redis.workspace = true
+sag-duckdb.workspace = true
+sag-clickhouse.workspace = true
+sag-mssql.workspace = true
+sag-turso.workspace = true
+sag-snowflake.workspace = true
+sag-odbc.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+rustls.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

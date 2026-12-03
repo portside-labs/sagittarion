@@ -1,0 +1,25 @@
+[package]
+name = "sag-turso"
+description = "Sagittarion driver for Turso / libSQL (sqld), over Hrana HTTP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sag-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+bytes.workspace = true
+futures.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
