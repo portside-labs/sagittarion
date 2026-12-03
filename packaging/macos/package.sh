@@ -48,7 +48,11 @@ stage="$work/dmg"
 mkdir -p "$stage"
 cp -R "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
-hdiutil create -volname "Sagittarion $version" -srcfolder "$stage" -ov -format UDZO "$out/$name.dmg" >/dev/null
+# hdiutil's own estimate of the size -srcfolder needs is sometimes too small ("No space left on
+# device"), so size the image from the contents with room for the file system.
+size=$(( $(du -sm "$stage" | cut -f1) * 12 / 10 + 16 ))
+hdiutil create -volname "Sagittarion $version" -srcfolder "$stage" -fs HFS+ -size "${size}m" -ov -format UDZO \
+  "$out/$name.dmg" >/dev/null
 if [ -n "$identity" ]; then
   codesign --force --timestamp --sign "$identity" "$out/$name.dmg"
 fi
@@ -62,5 +66,6 @@ if [ -n "$identity" ] && [ -n "${APPLE_API_KEY:-}" ]; then
   spctl --assess --type execute --verbose=2 "$app"
 fi
 
-ditto -c -k --keepParent "$app" "$out/$name.zip"
+# Without the extended attributes, so the archive has no ._ files beside the app.
+ditto -c -k --norsrc --noextattr --noacl --keepParent "$app" "$out/$name.zip"
 echo "Built $out/$name.dmg and $out/$name.zip"
