@@ -58,6 +58,11 @@ impl FakeSource {
         FakeSource { delay, loaded: Default::default(), requests: Default::default(), ctx }
     }
 
+    /// Whether the columns of `t` have arrived.
+    pub fn has_loaded(&self, t: &TableRef) -> bool {
+        self.loaded.lock().unwrap().contains(t)
+    }
+
     fn known(t: &TableRef) -> Option<&'static [(&'static str, &'static str)]> {
         TABLES.iter().find(|(s, n, _, _)| *s == t.schema.as_deref() && *n == t.name).map(|x| x.3)
     }
