@@ -5,7 +5,7 @@ mod support;
 
 use std::ops::Range;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{Event, Id, Key, Modifiers, Pos2, vec2};
 use egui_kittest::Harness;
@@ -362,9 +362,16 @@ fn columns_load_on_demand() {
     );
     caret(&mut h, 7);
     type_text(&mut h, "em");
+    let users = sag_core::TableRef::bare("users");
     let requested = h.state().src.requests.lock().unwrap().clone();
-    assert_eq!(requested, vec![sag_core::TableRef::bare("users")]);
-    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(requested, vec![users.clone()]);
+    // Wait for the columns to arrive rather than for a fixed time: a busy CI runner can start the loading
+    // thread late.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !h.state().src.has_loaded(&users) {
+        assert!(Instant::now() < deadline, "the columns never arrived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     h.run_steps(3);
     press(&mut h, Modifiers::NONE, Key::Enter);
     assert_eq!(text(&h), "select email from users");

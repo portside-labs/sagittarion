@@ -20,7 +20,7 @@ mod sql;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use futures::TryStreamExt;
@@ -34,6 +34,14 @@ use conn::{Conn, Spec};
 
 /// How long the server gets to acknowledge an attention before the connection is dropped.
 const ATTENTION_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the statement connection may sit unused before it is pinged before use: one that died while the
+/// computer slept, or that a NAT router forgot, looks alive until something is sent on it.
+const IDLE_CHECK: Duration = Duration::from_secs(30);
+const PING_TIMEOUT: Duration = Duration::from_secs(5);
+/// The error when the connection was found gone inside a transaction: nothing meant for the transaction runs
+/// outside it.
+const TX_LOST: &str = "The connection to the server was lost, and the open transaction with it: the server rolled it \
+                       back. Sagittarion connected again; run the transaction again from its start";
 
 /// Connects to SQL Server: one connection for statements, one for metadata.
 pub async fn connect(config: &ConnectionConfig, target: &NetTarget) -> anyhow::Result<Arc<dyn Driver>> {
@@ -93,6 +101,7 @@ pub async fn connect(config: &ConnectionConfig, target: &NetTarget) -> anyhow::R
         running: parking_lot::Mutex::new(None),
         read_only: config.read_only,
         info: parking_lot::Mutex::new(info),
+        last_used: parking_lot::Mutex::new(SystemTime::now()),
     }))
 }
 
@@ -140,6 +149,8 @@ pub(crate) struct MssqlDriver {
     running: parking_lot::Mutex<Option<CancellationToken>>,
     read_only: bool,
     info: parking_lot::Mutex<ServerInfo>,
+    /// When the statement connection was last used. Wall-clock time, so that time asleep counts.
+    last_used: parking_lot::Mutex<SystemTime>,
 }
 
 /// Every result set of a batch as owned values. For small queries.
@@ -298,28 +309,49 @@ async fn read_state(conn: &mut Conn) -> Result<State, tiberius::error::Error> {
 }
 
 impl MssqlDriver {
-    /// Opens the statement connection if it was dropped, back in the database it was in.
+    /// Opens the statement connection if it was dropped, back in the database it was in. After a pause the
+    /// connection is pinged first, and replaced when it does not answer.
     async fn ensure_main<'a>(
         &self,
         guard: &'a mut Option<Conn>,
         ctx: Option<&ExecContext>,
     ) -> anyhow::Result<&'a mut Conn> {
+        let idle = SystemTime::now().duration_since(*self.last_used.lock()).unwrap_or_default();
+        let mut lost_tx = false;
+        if let Some(c) = guard.as_mut()
+            && idle >= IDLE_CHECK
+            && !matches!(tokio::time::timeout(PING_TIMEOUT, collect_sets(c, "SELECT 1")).await, Ok(Ok(_)))
+        {
+            tracing::debug!("the statement connection did not answer a ping after {idle:?}; re-opening it");
+            *guard = None;
+            lost_tx = self.in_tx.load(Ordering::Acquire);
+        }
         if guard.is_none() {
-            let mut c = conn::open(&self.spec).await?;
-            let db = self.db.lock().clone();
-            if let Some(db) = db {
-                let use_db = format!("USE {}", Dialect::TSql.quote_ident(&db));
-                if let Err(e) = collect_sets(&mut c, &use_db).await {
-                    tracing::warn!("could not return to database {db}: {e}");
-                }
-            }
+            let c = self.reopen().await?;
             let lost = self.session_lost();
+            *guard = Some(c);
+            if lost_tx {
+                anyhow::bail!(TX_LOST);
+            }
             if let (Some(ctx), Some(lost)) = (ctx, lost) {
                 ctx.notice(format!("The connection was re-opened; {lost}"));
             }
-            *guard = Some(c);
         }
         Ok(guard.as_mut().expect("connection"))
+    }
+
+    /// A new statement connection, in the database the old one was in.
+    async fn reopen(&self) -> anyhow::Result<Conn> {
+        let mut c = conn::open(&self.spec).await?;
+        let db = self.db.lock().clone();
+        if let Some(db) = db {
+            let use_db = format!("USE {}", Dialect::TSql.quote_ident(&db));
+            if let Err(e) = collect_sets(&mut c, &use_db).await {
+                tracing::warn!("could not return to database {db}: {e}");
+            }
+        }
+        *self.last_used.lock() = SystemTime::now();
+        Ok(c)
     }
 
     /// Forgets the session state of a connection that is gone; says what was lost, if anything.
@@ -367,7 +399,15 @@ impl MssqlDriver {
         }
     }
 
-    async fn execute_inner(&self, sql: &str, ctx: &ExecContext, own: &CancellationToken) -> anyhow::Result<()> {
+    /// Runs a batch on the statement connection. With `retry`, a batch that only reads and failed because the
+    /// connection was gone, before any result, is sent again on a new connection.
+    async fn execute_inner(
+        &self,
+        sql: &str,
+        ctx: &ExecContext,
+        own: &CancellationToken,
+        retry: bool,
+    ) -> anyhow::Result<()> {
         let mut guard = tokio::select! {
             g = self.main.lock() => g,
             _ = cancelled(ctx, own) => return Err(cancelled_error()),
@@ -383,6 +423,7 @@ impl MssqlDriver {
         let may_abandon =
             !sql::is_write(sql) && !self.in_tx.load(Ordering::Acquire) && !self.stateful.load(Ordering::Acquire);
         let (end, saw_result) = stream_batch(conn, sql, ctx, own, may_abandon).await;
+        *self.last_used.lock() = SystemTime::now();
         let elapsed = t0.elapsed();
         let mut result = Ok(());
         match end {
@@ -403,6 +444,12 @@ impl MssqlDriver {
             End::Failed(e) => {
                 if sql::is_fatal(&e) {
                     *guard = None;
+                    // A read in a session without state loses nothing by running again on a new connection.
+                    if retry && may_abandon && !saw_result {
+                        tracing::debug!("the statement connection failed ({e}); running the batch again");
+                        drop(guard);
+                        return Box::pin(self.execute_inner(sql, ctx, own, false)).await;
+                    }
                     if let Some(lost) = self.session_lost() {
                         ctx.notice(format!("The connection failed; {lost}"));
                     }
@@ -532,7 +579,7 @@ impl Driver for MssqlDriver {
         }
         let own = CancellationToken::new();
         *self.running.lock() = Some(own.clone());
-        let res = self.execute_inner(sql, ctx, &own).await;
+        let res = self.execute_inner(sql, ctx, &own, true).await;
         *self.running.lock() = None;
         res
     }
@@ -591,6 +638,7 @@ impl Driver for MssqlDriver {
             (Some(_), true) => "IF XACT_STATE() = 1 ROLLBACK TRANSACTION sag_apply",
         };
         let end_res = if end.is_empty() { Ok(()) } else { collect_sets(conn, end).await.map(|_| ()) };
+        *self.last_used.lock() = SystemTime::now();
         if let Ok(st) = read_state(conn).await {
             self.apply_state(&st);
         }

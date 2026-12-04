@@ -70,7 +70,6 @@ pub struct PgDriver {
     kind: DbKind,
     flavor: Flavor,
     main: Mutex<PgConn>,
-    main_broken: AtomicBool,
     /// Backend key of the main connection, for cancel requests.
     key: parking_lot::Mutex<Option<(i32, i32)>>,
     tls: bool,
@@ -139,7 +138,6 @@ impl PgDriver {
             kind: config.kind,
             flavor,
             main: Mutex::new(main),
-            main_broken: AtomicBool::new(false),
             key: parking_lot::Mutex::new(key),
             tls,
             meta: Mutex::new(None),
@@ -154,6 +152,11 @@ impl PgDriver {
     pub async fn meta_query(&self, sql: &str) -> anyhow::Result<Vec<Vec<Option<String>>>> {
         let mut guard = self.meta.lock().await;
         for attempt in 0..2 {
+            if let Some(c) = guard.as_mut()
+                && !c.healthy().await
+            {
+                *guard = None;
+            }
             if guard.is_none() {
                 let mut c = PgConn::connect(&self.opts).await?;
                 // Metadata never needs to write; keep it from holding locks long.
@@ -176,16 +179,54 @@ impl PgDriver {
         unreachable!()
     }
 
-    async fn lock_main(&self) -> anyhow::Result<tokio::sync::MutexGuard<'_, PgConn>> {
+    /// The statement connection, ready for the next request. A connection that is gone is replaced first, and
+    /// the run is told so (session settings and temporary tables do not survive). When it was gone inside a
+    /// transaction, the transaction went with it: that is an error, so that nothing meant for the transaction
+    /// runs outside it.
+    async fn lock_main(&self, ctx: Option<&ExecContext>) -> anyhow::Result<tokio::sync::MutexGuard<'_, PgConn>> {
         let mut guard = self.main.lock().await;
-        if self.main_broken.load(Ordering::Acquire) {
-            let c = PgConn::connect(&self.opts).await.context("Reconnecting")?;
-            *self.key.lock() = c.key;
-            *guard = c;
-            self.main_broken.store(false, Ordering::Release);
-            self.in_tx.store(false, Ordering::Release);
+        if guard.busy && !guard.broken {
+            // A statement was abandoned mid-answer (the app stopped waiting after a cancel): stop it and read
+            // past the rest, keeping the session and any transaction. The cancel is awaited so that it cannot
+            // land on the next statement instead.
+            let key = *self.key.lock();
+            if let Some(key) = key {
+                let _ = tokio::time::timeout(DRAIN_TIMEOUT, send_cancel(self.opts.clone(), key, self.tls)).await;
+            }
+            guard.drain(DRAIN_TIMEOUT).await;
+        }
+        if guard.healthy().await {
+            return Ok(guard);
+        }
+        let in_tx = guard.tx_status != b'I';
+        let c = PgConn::connect(&self.opts)
+            .await
+            .context("The connection to the server was lost, and connecting again failed")?;
+        *self.key.lock() = c.key;
+        *guard = c;
+        self.in_tx.store(false, Ordering::Release);
+        if in_tx {
+            bail!(TX_LOST);
+        }
+        if let Some(ctx) = ctx {
+            ctx.notice(RECONNECTED);
         }
         Ok(guard)
+    }
+
+    /// The error for a statement whose connection failed under it, after the request went out.
+    fn lost_running(&self, conn: &mut PgConn, e: anyhow::Error) -> anyhow::Error {
+        conn.broken = true;
+        let in_tx = conn.tx_status != b'I';
+        // The next request reconnects; a transaction is reported lost here, once.
+        conn.tx_status = b'I';
+        self.in_tx.store(false, Ordering::Release);
+        e.context(if in_tx {
+            TX_LOST_RUNNING
+        } else {
+            "The connection to the server was lost while the statement ran, so it may or may not have taken \
+             effect. The next statement reconnects"
+        })
     }
 
     fn cancel_main(&self) {
@@ -293,8 +334,12 @@ impl PgDriver {
         Ok((cols, decs))
     }
 
-    async fn run_statement(&self, sql: &str, ctx: &ExecContext, simple: bool) -> anyhow::Result<()> {
-        let mut conn = self.lock_main().await?;
+    /// Runs one statement on the main connection and streams its results. With `retry`, a statement that
+    /// failed because the connection was already gone is sent again on a new one: always when the request
+    /// could not be sent, and for a statement that only reads when the connection failed before any answer.
+    async fn run_statement(&self, sql: &str, ctx: &ExecContext, simple: bool, retry: bool) -> anyhow::Result<()> {
+        let mut conn = self.lock_main(Some(ctx)).await?;
+        let idle = conn.tx_status == b'I';
         let limit = ctx.max_rows.filter(|n| *n > 0);
         if simple {
             frontend::query(sql, &mut conn.wbuf)?;
@@ -317,8 +362,12 @@ impl PgDriver {
             frontend::sync(&mut conn.wbuf);
         }
         if let Err(e) = conn.flush().await {
-            self.main_broken.store(true, Ordering::Release);
-            return Err(e.into());
+            // Nothing reached the server, so it is safe to send again on a new connection.
+            if retry && idle {
+                drop(conn);
+                return Box::pin(self.run_statement(sql, ctx, simple, false)).await;
+            }
+            return Err(self.lost_running(&mut conn, e.into()));
         }
 
         let t0 = Instant::now();
@@ -330,6 +379,7 @@ impl PgDriver {
         let mut accepting = true;
         let mut more = false;
         let mut error: Option<DbError> = None;
+        let mut answered = false;
 
         loop {
             let msg = tokio::select! {
@@ -342,13 +392,23 @@ impl PgDriver {
                 }
             };
             let msg = match msg {
-                Ok(m) => m,
+                Ok(m) => {
+                    answered = true;
+                    m
+                }
                 Err(e) => {
-                    self.main_broken.store(true, Ordering::Release);
                     if let Some(w) = writer.take() {
                         w.finish(false);
                     }
-                    return Err(e);
+                    // No answer at all: the connection was most likely gone before the statement arrived (a
+                    // reset, or a close the computer missed while asleep). Only a statement that reads is sent
+                    // again: one that writes may have run.
+                    if retry && idle && !answered && !cancel_sent && reads_only(sql) {
+                        conn.broken = true;
+                        drop(conn);
+                        return Box::pin(self.run_statement(sql, ctx, simple, false)).await;
+                    }
+                    return Err(self.lost_running(&mut conn, e));
                 }
             };
             match msg {
@@ -505,7 +565,7 @@ impl PgDriver {
             Some(mut e) => {
                 if !simple && several_statements(&e) {
                     drop(conn);
-                    return Box::pin(self.run_statement(sql, ctx, true)).await;
+                    return Box::pin(self.run_statement(sql, ctx, true, retry)).await;
                 }
                 if e.position.is_none()
                     && let Some(at) = e.detail.as_deref().and_then(|d| caret_position(sql, d))
@@ -821,6 +881,52 @@ impl PgDriver {
         }
         Ok(out.trim_end().to_string())
     }
+}
+
+/// What a run is told when the statement connection had to be opened again.
+const RECONNECTED: &str = "The connection to the server had been closed, so Sagittarion connected again. Session \
+                           settings and temporary tables from before are gone.";
+
+/// The error when the connection was found lost inside a transaction (and was opened again).
+const TX_LOST: &str = "The connection to the server was lost, and the open transaction with it: the server rolled it \
+                       back. Sagittarion connected again; run the transaction again from its start";
+
+/// The error when the connection failed under a statement inside a transaction.
+const TX_LOST_RUNNING: &str = "The connection to the server was lost, and the open transaction with it: the server \
+                               rolled it back. The next statement reconnects; run the transaction again from its start";
+
+/// How long to wait for the rest of an abandoned statement's answer before replacing the connection.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Whether a statement only reads, so that sending it again after a lost connection cannot apply anything
+/// twice. Conservative: any word that could write (even inside a string or comment) says no.
+fn reads_only(sql: &str) -> bool {
+    // Past leading blanks, comments and parentheses to the first word.
+    let mut rest = sql;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '(');
+        if let Some(r) = rest.strip_prefix("--") {
+            rest = r.split_once('\n').map_or("", |(_, after)| after);
+        } else if let Some(r) = rest.strip_prefix("/*") {
+            rest = r.split_once("*/").map_or("", |(_, after)| after);
+        } else {
+            break;
+        }
+    }
+    let first: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    if !matches!(first.to_ascii_uppercase().as_str(), "SELECT" | "WITH" | "SHOW" | "TABLE" | "VALUES" | "EXPLAIN") {
+        return false;
+    }
+    let words: Vec<String> = sql
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_uppercase)
+        .collect();
+    const WRITES: &[&str] = &[
+        "INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "INTO", "ANALYZE", "ANALYSE", "NEXTVAL", "SETVAL", "CALL",
+        "LOCK",
+    ];
+    !words.iter().any(|w| WRITES.contains(&w.as_str()))
 }
 
 /// The server refused a prepared statement because the text holds several; the simple protocol runs them.
@@ -1160,7 +1266,7 @@ impl Driver for PgDriver {
     }
 
     async fn execute(&self, sql: &str, ctx: &ExecContext) -> anyhow::Result<()> {
-        self.run_statement(sql, ctx, false).await
+        self.run_statement(sql, ctx, false, true).await
     }
 
     async fn count(&self, table: &TableRef, filter: Option<&str>) -> anyhow::Result<Option<u64>> {
@@ -1171,6 +1277,11 @@ impl Driver for PgDriver {
             return Ok(rows.first().and_then(|r| r.first()).and_then(value_i64).map(|n| n as u64));
         }
         let mut guard = self.meta.lock().await;
+        if let Some(c) = guard.as_mut()
+            && !c.healthy().await
+        {
+            *guard = None;
+        }
         if guard.is_none() {
             *guard = Some(PgConn::connect(&self.opts).await?);
         }
@@ -1187,7 +1298,7 @@ impl Driver for PgDriver {
         if self.info.read_only {
             bail!("This connection is read only");
         }
-        let mut conn = self.lock_main().await?;
+        let mut conn = self.lock_main(None).await?;
         let nested = conn.tx_status != b'I';
         conn.command(if nested { "SAVEPOINT sag_apply" } else { "BEGIN" }).await?;
         let mut applied = 0u64;
@@ -1283,6 +1394,21 @@ mod tests {
         assert!(Flavor::Postgres.system_schema("pg_catalog") && !Flavor::Cockroach.system_schema("public"));
         let e = |m: &str| DbError::new(m).with_code("42601");
         assert!(several_statements(&e("prepared statement had 2 statements, expected 1")));
+        assert!(reads_only("select * from users"));
+        assert!(reads_only("  (SELECT 1)"));
+        assert!(reads_only("-- users\nWITH t AS (SELECT 1) SELECT * FROM t"));
+        assert!(reads_only("/* a */ /* b */ select 1"));
+        assert!(!reads_only("-- select\ndelete from t"));
+        assert!(reads_only("show search_path"));
+        assert!(reads_only("EXPLAIN SELECT 1"));
+        assert!(!reads_only("EXPLAIN ANALYZE DELETE FROM t"));
+        assert!(!reads_only("WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d"));
+        assert!(!reads_only("SELECT * INTO copy FROM t"));
+        assert!(!reads_only("SELECT nextval('s')"));
+        assert!(!reads_only("SELECT * FROM t FOR UPDATE"));
+        assert!(!reads_only("UPDATE t SET a = 1"));
+        assert!(!reads_only("BEGIN"));
+        assert!(!reads_only(""));
         assert!(several_statements(&e("cannot insert multiple commands into a prepared statement")));
         assert!(!several_statements(&e("syntax error at or near \"x\"")));
     }

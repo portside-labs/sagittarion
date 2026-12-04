@@ -11,7 +11,7 @@ mod types;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{anyhow, bail};
 use async_trait::async_trait;
@@ -120,7 +120,7 @@ pub async fn connect(config: &ConnectionConfig, target: &NetTarget) -> anyhow::R
         mariadb,
         params,
         main: tokio::sync::Mutex::new(Some(conn)),
-        last_used: Mutex::new(Instant::now()),
+        last_used: Mutex::new(SystemTime::now()),
         pool,
         running: AtomicU32::new(0),
         in_tx: AtomicBool::new(in_tx),
@@ -202,7 +202,8 @@ pub struct MySqlDriver {
     params: Params,
     /// The user's session. `None` after it broke; reopened on next use.
     main: tokio::sync::Mutex<Option<Conn>>,
-    last_used: Mutex<Instant>,
+    /// When the session was last used. Wall-clock time, so that time asleep counts toward the idle check.
+    last_used: Mutex<SystemTime>,
     pool: Pool,
     /// Connection id of the session while a statement runs, else 0.
     running: AtomicU32,
@@ -245,7 +246,7 @@ impl MySqlDriver {
                 }
             }
         }
-        let idle = self.last_used.lock().elapsed();
+        let idle = self.last_used.lock().elapsed().unwrap_or_default();
         let healthy = match slot.as_mut() {
             Some(c) if c.is_disconnected() => false,
             Some(c) if idle > IDLE_CHECK => c.ping().await.is_ok(),
@@ -673,7 +674,7 @@ impl Driver for MySqlDriver {
                 self.refresh_database(conn).await;
             }
         }
-        *self.last_used.lock() = Instant::now();
+        *self.last_used.lock() = SystemTime::now();
         res
     }
 
@@ -690,7 +691,7 @@ impl Driver for MySqlDriver {
         } else if let Some(ok) = conn.last_ok_packet() {
             self.in_tx.store(ok.status_flags().contains(StatusFlags::SERVER_STATUS_IN_TRANS), Ordering::Release);
         }
-        *self.last_used.lock() = Instant::now();
+        *self.last_used.lock() = SystemTime::now();
         res
     }
 
