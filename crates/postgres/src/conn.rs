@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context as TaskCx, Poll};
-use std::time::Duration;
+use std::task::{Context as TaskCx, Poll, Waker};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, bail};
 use bytes::BytesMut;
@@ -76,7 +76,19 @@ pub struct PgConn {
     /// `I` idle, `T` in a transaction, `E` in a failed transaction.
     pub tx_status: u8,
     pub tls: bool,
+    /// A read or write failed, or the server closed the connection: it cannot be used again.
+    pub broken: bool,
+    /// A request went out and its answer has not been read up to ReadyForQuery yet. Still set when the next
+    /// request is due, the connection is out of step: whoever sent the request gave up reading.
+    pub busy: bool,
+    /// When the last answer finished. Wall-clock time, so that time asleep counts.
+    last_used: SystemTime,
 }
+
+/// How long a connection may sit unused before it is pinged before use: a connection that died while the
+/// computer slept, or that a NAT router forgot, looks alive until something is sent on it.
+pub const IDLE_CHECK: Duration = Duration::from_secs(30);
+const PING_TIMEOUT: Duration = Duration::from_secs(5);
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -140,6 +152,9 @@ impl PgConn {
             key: None,
             tx_status: b'I',
             tls,
+            broken: false,
+            busy: false,
+            last_used: SystemTime::now(),
         };
         conn.startup(opts).await?;
         Ok(conn)
@@ -231,29 +246,153 @@ impl PgConn {
         })
     }
 
+    /// Sends what is in the write buffer. On failure the buffer keeps the request, which did not (fully) reach
+    /// the server, and the connection is broken.
     pub async fn flush(&mut self) -> io::Result<()> {
         if !self.wbuf.is_empty() {
-            self.io.write_all(&self.wbuf).await?;
+            self.busy = true;
+            if let Err(e) = self.io.write_all(&self.wbuf).await {
+                self.broken = true;
+                return Err(e);
+            }
             self.wbuf.clear();
         }
-        self.io.flush().await
+        self.io.flush().await.inspect_err(|_| self.broken = true)
     }
 
     /// Reads the next message.
     #[inline]
     pub async fn read(&mut self) -> anyhow::Result<Message> {
         loop {
-            if let Some(m) = Message::parse(&mut self.rbuf)? {
-                return Ok(m);
+            match Message::parse(&mut self.rbuf) {
+                Ok(Some(m)) => {
+                    if matches!(m, Message::ReadyForQuery(_)) {
+                        self.busy = false;
+                        self.last_used = SystemTime::now();
+                    }
+                    return Ok(m);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    self.broken = true;
+                    return Err(e.into());
+                }
             }
             if self.rbuf.capacity() - self.rbuf.len() < 64 * 1024 {
                 self.rbuf.reserve(256 * 1024);
             }
-            let n = self.io.read_buf(&mut self.rbuf).await?;
-            if n == 0 {
-                bail!("The server closed the connection");
+            match self.io.read_buf(&mut self.rbuf).await {
+                Ok(0) => {
+                    self.broken = true;
+                    bail!("The server closed the connection");
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    self.broken = true;
+                    return Err(e.into());
+                }
             }
         }
+    }
+
+    /// How long the connection has been unused.
+    pub fn idle_for(&self) -> Duration {
+        SystemTime::now().duration_since(self.last_used).unwrap_or_default()
+    }
+
+    /// Whether an idle connection is still there, as far as can be told without waiting: reads whatever the
+    /// server sent since its last answer. The server closing it (end of stream, or a FATAL error sent first, as
+    /// when an administrator, an idle timeout or a restart ends the session), a reset, or anything that is not
+    /// a notice means it cannot be used.
+    pub fn alive_now(&mut self) -> bool {
+        if self.broken || self.busy {
+            return false;
+        }
+        let mut cx = TaskCx::from_waker(Waker::noop());
+        loop {
+            loop {
+                match Message::parse(&mut self.rbuf) {
+                    Ok(None) => break,
+                    Ok(Some(Message::ParameterStatus(p))) => {
+                        if let (Ok(k), Ok(v)) = (p.name(), p.value()) {
+                            self.params.insert(k.to_string(), v.to_string());
+                        }
+                    }
+                    Ok(Some(Message::NoticeResponse(_) | Message::NotificationResponse(_))) => {}
+                    Ok(Some(_)) | Err(_) => {
+                        self.broken = true;
+                        return false;
+                    }
+                }
+            }
+            let mut chunk = [0u8; 4096];
+            let mut buf = ReadBuf::new(&mut chunk);
+            match Pin::new(&mut self.io).poll_read(&mut cx, &mut buf) {
+                Poll::Pending => return true,
+                Poll::Ready(Ok(())) => {
+                    if buf.filled().is_empty() {
+                        self.broken = true;
+                        return false;
+                    }
+                    self.rbuf.extend_from_slice(buf.filled());
+                }
+                Poll::Ready(Err(_)) => {
+                    self.broken = true;
+                    return false;
+                }
+            }
+        }
+    }
+
+    /// Sends an empty query and waits briefly for the answer. False (and broken) when none comes.
+    pub async fn ping(&mut self) -> bool {
+        let round_trip = async {
+            frontend::query("", &mut self.wbuf).ok()?;
+            self.flush().await.ok()?;
+            loop {
+                match self.read().await.ok()? {
+                    Message::ReadyForQuery(r) => {
+                        self.tx_status = r.status();
+                        return Some(());
+                    }
+                    Message::ParameterStatus(p) => {
+                        if let (Ok(k), Ok(v)) = (p.name(), p.value()) {
+                            self.params.insert(k.to_string(), v.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        };
+        let ok = matches!(tokio::time::timeout(PING_TIMEOUT, round_trip).await, Ok(Some(())));
+        if !ok {
+            self.broken = true;
+        }
+        ok
+    }
+
+    /// Reads past the rest of an answer that was left unread, up to its ReadyForQuery, giving up (broken)
+    /// after `timeout`.
+    pub async fn drain(&mut self, timeout: Duration) -> bool {
+        let rest = async {
+            loop {
+                if let Message::ReadyForQuery(r) = self.read().await? {
+                    self.tx_status = r.status();
+                    return anyhow::Ok(());
+                }
+            }
+        };
+        let ok = matches!(tokio::time::timeout(timeout, rest).await, Ok(Ok(())));
+        if !ok {
+            self.broken = true;
+        }
+        ok
+    }
+
+    /// Whether the connection can take the next request: [`alive_now`](Self::alive_now), and after a pause of
+    /// [`IDLE_CHECK`] it also answers a ping.
+    pub async fn healthy(&mut self) -> bool {
+        self.alive_now() && (self.idle_for() < IDLE_CHECK || self.ping().await)
     }
 
     /// Runs a simple query and returns every row of every result as text. For metadata.
