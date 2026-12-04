@@ -46,12 +46,11 @@ async fn value(d: &Arc<dyn Driver>, sql: &str) -> String {
 }
 
 /// Ends the session of `d` from another connection, as an administrator would.
-async fn kill(d: &Arc<dyn Driver>, admin: &Arc<dyn Driver>) -> String {
+async fn kill(d: &Arc<dyn Driver>, admin: &Arc<dyn Driver>) {
     let spid = value(d, "SELECT @@SPID").await;
     let (out, _) = run(admin, &format!("KILL {spid}")).await;
     assert!(!matches!(out.first(), Some(Outcome::Error { .. })), "{out:?}");
     tokio::time::sleep(Duration::from_millis(500)).await;
-    spid
 }
 
 macro_rules! need {
@@ -66,18 +65,24 @@ macro_rules! need {
     };
 }
 
+/// The connection a statement runs on. Not `@@SPID`: SQL Server gives a freed session id to the next
+/// connection. Reading it leaves the session without state, so a read on it may still be run again.
+const CONNECTION: &str =
+    "SELECT CONVERT(varchar(36), connection_id) FROM sys.dm_exec_connections WHERE session_id = @@SPID";
+
 #[tokio::test]
 async fn a_read_after_the_session_ended_runs() {
     let c = need!();
     let d = connect(&c).await;
     let admin = connect(&c).await;
-    let spid = kill(&d, &admin).await;
+    let before = value(&d, CONNECTION).await;
+    kill(&d, &admin).await;
     let (out, _) = run(&d, "SELECT 42").await;
     match out.first() {
         Some(Outcome::Rows(r)) => assert_eq!(r.snapshot().cell(0, 0).to_plain(), "42"),
         other => panic!("expected rows, got {other:?}"),
     }
-    assert_ne!(value(&d, "SELECT @@SPID").await, spid);
+    assert_ne!(value(&d, CONNECTION).await, before);
 }
 
 #[tokio::test]
