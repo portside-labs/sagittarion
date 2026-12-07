@@ -368,8 +368,8 @@ async fn read_only_files_refuse_writes() {
         run(&d, "CREATE TABLE t AS SELECT * FROM range(10) r(i)").await.unwrap();
         d.close().await;
     }
-    // The worker threads close the database asynchronously; give them a moment to release the lock.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Closing waits for the database file to be closed, so it can be opened again at once (on Windows, a file
+    // still open elsewhere cannot be).
     let d = open(path.to_str().unwrap(), true).await;
     assert!(d.info().read_only);
     assert!(!d.capabilities().edit);

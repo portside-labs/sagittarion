@@ -18,6 +18,7 @@ mod worker;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use async_trait::async_trait;
@@ -32,6 +33,9 @@ use crate::worker::Worker;
 pub async fn connect(config: &ConnectionConfig) -> anyhow::Result<Arc<dyn Driver>> {
     Ok(Arc::new(DuckDbDriver::open(config).await?))
 }
+
+/// How long closing waits for a running statement to stop and the database file to be closed.
+const CLOSE_WAIT: Duration = Duration::from_secs(10);
 
 pub struct DuckDbDriver {
     exec: Worker<ExecConn>,
@@ -333,7 +337,7 @@ impl Driver for DuckDbDriver {
 
     async fn close(&self) {
         self.interrupt.interrupt();
-        self.exec.close();
-        self.meta.close();
+        // The database file is closed with the last of the two connections.
+        tokio::join!(self.exec.close(CLOSE_WAIT), self.meta.close(CLOSE_WAIT));
     }
 }
