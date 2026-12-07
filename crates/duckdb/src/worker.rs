@@ -5,6 +5,7 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc;
+use std::time::Duration;
 
 use anyhow::anyhow;
 use parking_lot::Mutex;
@@ -13,6 +14,8 @@ type Job<C> = Box<dyn FnOnce(&mut C) + Send>;
 
 pub(crate) struct Worker<C> {
     tx: Mutex<Option<mpsc::Sender<Job<C>>>>,
+    /// Answered when the thread has finished, its connection closed.
+    finished: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 impl<C: 'static> Worker<C> {
@@ -23,6 +26,7 @@ impl<C: 'static> Worker<C> {
     {
         let (tx, rx) = mpsc::channel::<Job<C>>();
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<anyhow::Result<()>>();
+        let (finished_tx, finished_rx) = tokio::sync::oneshot::channel::<()>();
         std::thread::Builder::new().name(name.to_string()).spawn(move || {
             let mut conn = match std::panic::catch_unwind(AssertUnwindSafe(init)) {
                 Ok(Ok(c)) => {
@@ -45,9 +49,11 @@ impl<C: 'static> Worker<C> {
                     tracing::error!("duckdb worker job panicked");
                 }
             }
+            drop(conn);
+            let _ = finished_tx.send(());
         })?;
         ready_rx.await.map_err(|_| anyhow!("the database thread stopped while opening"))??;
-        Ok(Worker { tx: Mutex::new(Some(tx)) })
+        Ok(Worker { tx: Mutex::new(Some(tx)), finished: Mutex::new(Some(finished_rx)) })
     }
 
     /// Runs `f` on the connection's thread and returns its result.
@@ -68,8 +74,13 @@ impl<C: 'static> Worker<C> {
         rx.await.map_err(|_| anyhow!("the database call failed unexpectedly (internal panic)"))
     }
 
-    /// Stops accepting jobs; the thread exits (closing the connection) after the job it is running.
-    pub(crate) fn close(&self) {
+    /// Stops accepting jobs, and waits (up to `wait`) for the thread to finish the job it is running and close
+    /// the connection: until then the database file stays open, and on Windows no one else can open it.
+    pub(crate) async fn close(&self, wait: Duration) {
         self.tx.lock().take();
+        let finished = self.finished.lock().take();
+        if let Some(finished) = finished {
+            let _ = tokio::time::timeout(wait, finished).await;
+        }
     }
 }

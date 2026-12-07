@@ -44,8 +44,13 @@ iscc /DVersion=1.2.3 /DSourceDir=<folder with Sagittarion.exe> /DOutputDir=dist 
 ## macOS signing and notarization
 
 Without a certificate the app is signed ad hoc, and Gatekeeper asks people to
-allow it under System Settings → Privacy & Security the first time. To sign
-with a Developer ID and notarize, add these repository secrets:
+allow it under System Settings → Privacy & Security the first time. An ad hoc
+signature is a hash of the code, so to macOS every update is a different app:
+the first launch after one asks for the login password to read the saved
+passwords (once; they are all in one keychain item). With a Developer ID the
+app keeps its identity (its team) across updates, and once allowed it is not
+asked again. To sign with a Developer ID and notarize, add these repository
+secrets:
 
 | Secret | What it is |
 |---|---|

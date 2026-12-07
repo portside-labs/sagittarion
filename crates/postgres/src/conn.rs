@@ -1,6 +1,6 @@
 //! One PostgreSQL connection speaking the wire protocol directly.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -83,6 +83,9 @@ pub struct PgConn {
     pub busy: bool,
     /// When the last answer finished. Wall-clock time, so that time asleep counts.
     last_used: SystemTime,
+    /// What statements left in the session that later ones may depend on (settings, temporary tables), by
+    /// name: a new connection does not have it.
+    pub session: BTreeSet<String>,
 }
 
 /// How long a connection may sit unused before it is pinged before use: a connection that died while the
@@ -155,6 +158,7 @@ impl PgConn {
             broken: false,
             busy: false,
             last_used: SystemTime::now(),
+            session: BTreeSet::new(),
         };
         conn.startup(opts).await?;
         Ok(conn)

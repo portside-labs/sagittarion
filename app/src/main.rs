@@ -10,6 +10,7 @@ mod export;
 mod grid_model;
 mod gridx;
 mod hostkey;
+mod keychain;
 mod library;
 mod logos;
 mod palettes;

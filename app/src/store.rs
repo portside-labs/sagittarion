@@ -120,8 +120,6 @@ pub struct Store {
     index: SecretIndex,
 }
 
-const SERVICE: &str = "Sagittarion";
-
 fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
@@ -224,28 +222,16 @@ impl Store {
 
     /// Saves (or, for `None`/empty, removes) one secret.
     pub fn put_secret(&mut self, owner: &str, field: &str, value: Option<&str>) -> anyhow::Result<()> {
-        let account = format!("{owner}:{field}");
-        let entry = keyring::Entry::new(SERVICE, &account)?;
-        match value.filter(|v| !v.is_empty()) {
-            Some(v) => {
-                entry.set_password(v)?;
-                self.set_saved(account, true);
-            }
-            None => {
-                match entry.delete_credential() {
-                    Ok(()) | Err(keyring::Error::NoEntry) => {}
-                    Err(e) => return Err(e.into()),
-                }
-                self.set_saved(account, false);
-            }
-        }
+        let key = format!("{owner}:{field}");
+        let value = value.filter(|v| !v.is_empty());
+        crate::keychain::set(&key, value)?;
+        self.set_saved(key, value.is_some());
         Ok(())
     }
 
-    /// Reads the secrets of a connection (or SSH profile). Blocking: call off the UI thread.
+    /// Reads a secret of a connection (or SSH profile). Blocking: call off the UI thread.
     pub fn read_secret(owner: &str, field: &str) -> Option<String> {
-        let entry = keyring::Entry::new(SERVICE, &format!("{owner}:{field}")).ok()?;
-        entry.get_password().ok()
+        crate::keychain::get(&format!("{owner}:{field}"))
     }
 
     pub fn remove_secrets(&mut self, owner: &str) {
