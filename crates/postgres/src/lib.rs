@@ -19,7 +19,7 @@ pub mod conn;
 pub mod tls;
 pub mod types;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -180,9 +180,9 @@ impl PgDriver {
     }
 
     /// The statement connection, ready for the next request. A connection that is gone is replaced first, and
-    /// the run is told so (session settings and temporary tables do not survive). When it was gone inside a
-    /// transaction, the transaction went with it: that is an error, so that nothing meant for the transaction
-    /// runs outside it.
+    /// the run is told so. When a transaction or session settings went with it (temporary tables, a role, a
+    /// search_path), that is an error, once: the next statement could do something else without them (write
+    /// outside the transaction, or to a table in another schema), so it is not run.
     async fn lock_main(&self, ctx: Option<&ExecContext>) -> anyhow::Result<tokio::sync::MutexGuard<'_, PgConn>> {
         let mut guard = self.main.lock().await;
         if guard.busy && !guard.broken {
@@ -199,14 +199,15 @@ impl PgDriver {
             return Ok(guard);
         }
         let in_tx = guard.tx_status != b'I';
+        // Only once connected: if connecting fails, the next try still has the old session to report.
         let c = PgConn::connect(&self.opts)
             .await
             .context("The connection to the server was lost, and connecting again failed")?;
         *self.key.lock() = c.key;
-        *guard = c;
+        let session = std::mem::replace(&mut *guard, c).session;
         self.in_tx.store(false, Ordering::Release);
-        if in_tx {
-            bail!(TX_LOST);
+        if let Some(message) = lost_message(in_tx, &session, false) {
+            bail!(message);
         }
         if let Some(ctx) = ctx {
             ctx.notice(RECONNECTED);
@@ -218,15 +219,15 @@ impl PgDriver {
     fn lost_running(&self, conn: &mut PgConn, e: anyhow::Error) -> anyhow::Error {
         conn.broken = true;
         let in_tx = conn.tx_status != b'I';
-        // The next request reconnects; a transaction is reported lost here, once.
+        let session = std::mem::take(&mut conn.session);
+        // The next request reconnects; a lost transaction or session is reported here, once.
         conn.tx_status = b'I';
         self.in_tx.store(false, Ordering::Release);
-        e.context(if in_tx {
-            TX_LOST_RUNNING
-        } else {
+        e.context(lost_message(in_tx, &session, true).unwrap_or_else(|| {
             "The connection to the server was lost while the statement ran, so it may or may not have taken \
              effect. The next statement reconnects"
-        })
+                .to_string()
+        }))
     }
 
     fn cancel_main(&self) {
@@ -369,6 +370,8 @@ impl PgDriver {
             }
             return Err(self.lost_running(&mut conn, e.into()));
         }
+        // Counted once sent, whether or not it succeeds: a setting the server took is never missed.
+        conn.session.extend(session_state(sql));
 
         let t0 = Instant::now();
         let token = ctx.cancel_token().clone();
@@ -560,6 +563,9 @@ impl PgDriver {
         }
         if let Some(w) = writer.take() {
             w.finish(more);
+        }
+        if error.is_none() && discards_all(sql) {
+            conn.session.clear();
         }
         match error {
             Some(mut e) => {
@@ -883,25 +889,51 @@ impl PgDriver {
     }
 }
 
-/// What a run is told when the statement connection had to be opened again.
-const RECONNECTED: &str = "The connection to the server had been closed, so Sagittarion connected again. Session \
-                           settings and temporary tables from before are gone.";
+/// What a run is told when the statement connection had to be opened again, and nothing it depends on was lost.
+const RECONNECTED: &str = "The connection to the server had been closed, so Sagittarion connected again.";
 
-/// The error when the connection was found lost inside a transaction (and was opened again).
-const TX_LOST: &str = "The connection to the server was lost, and the open transaction with it: the server rolled it \
-                       back. Sagittarion connected again; run the transaction again from its start";
+/// The error for a statement connection lost with a transaction, or with session state that later statements may
+/// depend on; `None` when neither was lost. `running`: it failed under a statement, and the next one reconnects
+/// (else it was found lost before one, and has been opened again).
+fn lost_message(in_tx: bool, session: &BTreeSet<String>, running: bool) -> Option<String> {
+    let names = list(session.iter().map(String::as_str));
+    Some(match (in_tx, session.is_empty(), running) {
+        (false, true, _) => return None,
+        (true, true, false) => "The connection to the server was lost, and the open transaction with it: the server \
+                                rolled it back. Sagittarion connected again; run the transaction again from its start"
+            .into(),
+        (true, true, true) => "The connection to the server was lost, and the open transaction with it: the server \
+                               rolled it back. The next statement reconnects; run the transaction again from its start"
+            .into(),
+        (false, false, false) => format!(
+            "The connection to the server was lost, and the session's {names} with it. Sagittarion connected again \
+             but did not run the statement, since it could do something different in a new session: set up {names} \
+             again, then run it"
+        ),
+        (false, false, true) => format!(
+            "The connection to the server was lost while the statement ran, so it may or may not have taken effect, \
+             and the session's {names} went with it. The next statement reconnects; set up {names} again first"
+        ),
+        (true, false, running) => format!(
+            "The connection to the server was lost, and the open transaction (the server rolled it back) and the \
+             session's {names} with it. {} set up {names} again, then run the transaction again from its start",
+            if running { "The next statement reconnects;" } else { "Sagittarion connected again;" }
+        ),
+    })
+}
 
-/// The error when the connection failed under a statement inside a transaction.
-const TX_LOST_RUNNING: &str = "The connection to the server was lost, and the open transaction with it: the server \
-                               rolled it back. The next statement reconnects; run the transaction again from its start";
+/// "a, b and c".
+fn list<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.collect();
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
 
-/// How long to wait for the rest of an abandoned statement's answer before replacing the connection.
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Whether a statement only reads, so that sending it again after a lost connection cannot apply anything
-/// twice. Conservative: any word that could write (even inside a string or comment) says no.
-fn reads_only(sql: &str) -> bool {
-    // Past leading blanks, comments and parentheses to the first word.
+/// Past leading blanks, comments and parentheses, to the first word of a statement.
+fn skip_lead(sql: &str) -> &str {
     let mut rest = sql;
     loop {
         rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '(');
@@ -910,10 +942,124 @@ fn reads_only(sql: &str) -> bool {
         } else if let Some(r) = rest.strip_prefix("/*") {
             rest = r.split_once("*/").map_or("", |(_, after)| after);
         } else {
-            break;
+            return rest;
         }
     }
-    let first: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+}
+
+/// The words of `sql`, upper case; a dotted name (`pg_catalog.set_config`, `myapp.user_id`) is one word.
+fn words(sql: &str) -> Vec<String> {
+    sql.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_uppercase)
+        .collect()
+}
+
+/// What `sql` leaves in the session that later statements may depend on, by name: settings made with SET or
+/// set_config (a role, a search_path), temporary tables, session advisory locks, the database chosen with USE
+/// (CockroachDB). Empty for most statements. Conservative: a word inside a string or comment can count.
+/// Settings that end with the transaction (SET LOCAL, SET TRANSACTION) or only change speed, time limits or
+/// logging do not count, nor do prepared statements and cursors, which fail by name when they are gone.
+fn session_state(sql: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for stmt in sql.split(';') {
+        let w = words(skip_lead(stmt));
+        let at = |i: usize| w.get(i).map_or("", String::as_str);
+        let setting = |name: &str, next: &str| match name {
+            "ROLE" => "role".to_string(),
+            "SCHEMA" | "SEARCH_PATH" => "search_path".into(),
+            "TIMEZONE" => "time zone".into(),
+            "TIME" if next == "ZONE" => "time zone".into(),
+            "NAMES" => "client_encoding".into(),
+            "SESSION" if next == "AUTHORIZATION" => "session user".into(),
+            "SESSION" if next == "CHARACTERISTICS" => "transaction defaults".into(),
+            name => name.to_ascii_lowercase(),
+        };
+        match at(0) {
+            "SET" => {
+                let name = match at(1) {
+                    "" | "LOCAL" | "TRANSACTION" | "CONSTRAINTS" | "CLUSTER" => None,
+                    "SESSION" if !matches!(at(2), "AUTHORIZATION" | "CHARACTERISTICS" | "") => {
+                        Some(setting(at(2), at(3)))
+                    }
+                    name => Some(setting(name, at(2))),
+                };
+                if let Some(name) = name.filter(|n| !changes_nothing_done(n)) {
+                    out.insert(name);
+                }
+            }
+            "CREATE" if w.iter().take(5).any(|x| x == "TEMP" || x == "TEMPORARY") => {
+                out.insert("temporary tables".into());
+            }
+            "USE" if !at(1).is_empty() => {
+                out.insert("database".into());
+            }
+            _ => {}
+        }
+        for (i, x) in w.iter().enumerate() {
+            let next = w.get(i + 1).map_or("", String::as_str);
+            match x.rsplit('.').next().unwrap_or("") {
+                "INTO" if matches!(next, "TEMP" | "TEMPORARY") => {
+                    out.insert("temporary tables".into());
+                }
+                "SET_CONFIG" => {
+                    out.insert("settings made with set_config".into());
+                }
+                "PG_ADVISORY_LOCK"
+                | "PG_ADVISORY_LOCK_SHARED"
+                | "PG_TRY_ADVISORY_LOCK"
+                | "PG_TRY_ADVISORY_LOCK_SHARED" => {
+                    out.insert("advisory locks".into());
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Settings that change how fast a statement runs, how long it may take or what is logged, but not what it
+/// does or returns: losing them is not worth stopping the next statement for.
+fn changes_nothing_done(setting: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "application_name",
+        "client_min_messages",
+        "statement_timeout",
+        "lock_timeout",
+        "idle_in_transaction_session_timeout",
+        "idle_session_timeout",
+        "transaction_timeout",
+        "work_mem",
+        "maintenance_work_mem",
+        "hash_mem_multiplier",
+        "temp_buffers",
+        "effective_cache_size",
+        "effective_io_concurrency",
+        "random_page_cost",
+        "seq_page_cost",
+        "jit",
+        "plan_cache_mode",
+        "join_collapse_limit",
+        "from_collapse_limit",
+        "default_statistics_target",
+    ];
+    const PREFIXES: &[&str] = &["enable_", "max_parallel_", "parallel_", "cpu_", "geqo", "jit_", "log_", "track_"];
+    NAMES.contains(&setting) || PREFIXES.iter().any(|p| setting.starts_with(p))
+}
+
+/// Whether `sql` is DISCARD ALL, which leaves the session as new.
+fn discards_all(sql: &str) -> bool {
+    let w = words(skip_lead(sql));
+    w.len() == 2 && w[0] == "DISCARD" && w[1] == "ALL"
+}
+
+/// How long to wait for the rest of an abandoned statement's answer before replacing the connection.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Whether a statement only reads, so that sending it again after a lost connection cannot apply anything
+/// twice. Conservative: any word that could write (even inside a string or comment) says no.
+fn reads_only(sql: &str) -> bool {
+    let first: String = skip_lead(sql).chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
     if !matches!(first.to_ascii_uppercase().as_str(), "SELECT" | "WITH" | "SHOW" | "TABLE" | "VALUES" | "EXPLAIN") {
         return false;
     }
@@ -1411,6 +1557,70 @@ mod tests {
         assert!(!reads_only(""));
         assert!(several_statements(&e("cannot insert multiple commands into a prepared statement")));
         assert!(!several_statements(&e("syntax error at or near \"x\"")));
+    }
+
+    #[test]
+    fn session_state_of_statements() {
+        let s = |sql: &str| session_state(sql).into_iter().collect::<Vec<_>>().join("|");
+        assert_eq!(s("SET search_path TO staging, public"), "search_path");
+        assert_eq!(s("set schema 'staging'"), "search_path");
+        assert_eq!(s("SET SESSION search_path = staging"), "search_path");
+        assert_eq!(s("SET ROLE reader"), "role");
+        assert_eq!(s("SET SESSION AUTHORIZATION bob"), "session user");
+        assert_eq!(s("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY"), "transaction defaults");
+        assert_eq!(s("SET TIME ZONE 'UTC'"), "time zone");
+        assert_eq!(s("set timezone = 'UTC'"), "time zone");
+        assert_eq!(s("SET datestyle = 'SQL, DMY'"), "datestyle");
+        assert_eq!(s("SET myapp.tenant = '7'"), "myapp.tenant");
+        assert_eq!(s("-- go\n/* now */ SET bytea_output = 'escape'"), "bytea_output");
+        assert_eq!(s("CREATE TEMP TABLE t (n int)"), "temporary tables");
+        assert_eq!(s("create local temporary table t as select 1"), "temporary tables");
+        assert_eq!(s("CREATE OR REPLACE TEMP VIEW v AS SELECT 1"), "temporary tables");
+        assert_eq!(s("SELECT * INTO TEMP t FROM users"), "temporary tables");
+        assert_eq!(s("SELECT pg_catalog.set_config('search_path', 'x', false)"), "settings made with set_config");
+        assert_eq!(s("SELECT pg_advisory_lock(1)"), "advisory locks");
+        assert_eq!(s("USE movr"), "database");
+        assert_eq!(s("SET search_path = a; CREATE TEMP TABLE t (n int)"), "search_path|temporary tables");
+        // Nothing the next statements depend on.
+        for sql in [
+            "SELECT * FROM users",
+            "UPDATE users SET search_path = 1",
+            "INSERT INTO t SELECT 1 ON CONFLICT (id) DO UPDATE SET role = 'x'",
+            "ALTER TABLE t SET SCHEMA archive",
+            "SET LOCAL search_path = x",
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+            "SET CONSTRAINTS ALL DEFERRED",
+            "SET CLUSTER SETTING sql.defaults.distsql = 'off'",
+            "SELECT pg_advisory_xact_lock(1)",
+            "CREATE TABLE temps (n int)",
+            "RESET search_path",
+            "PREPARE q AS SELECT 1",
+            // Only how fast, how long or what is logged.
+            "SET application_name = 'x'",
+            "SET statement_timeout = '5s'",
+            "SET SESSION work_mem = '1GB'",
+            "SET enable_seqscan = off",
+            "SET max_parallel_workers_per_gather = 0",
+            "",
+        ] {
+            assert_eq!(s(sql), "", "{sql}");
+        }
+        assert!(discards_all(" discard ALL") && !discards_all("DISCARD TEMP"));
+    }
+
+    #[test]
+    fn lost_messages() {
+        let set = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+        assert_eq!(lost_message(false, &set(&[]), false), None);
+        assert_eq!(lost_message(false, &set(&[]), true), None);
+        let m = lost_message(false, &set(&["search_path", "role", "temporary tables"]), false).unwrap();
+        assert!(m.contains("the session's role, search_path and temporary tables with it"), "{m}");
+        assert!(m.contains("did not run the statement"), "{m}");
+        let m = lost_message(true, &set(&[]), false).unwrap();
+        assert!(m.contains("open transaction") && m.contains("connected again"), "{m}");
+        let m = lost_message(true, &set(&["search_path"]), true).unwrap();
+        assert!(m.contains("open transaction") && m.contains("set up search_path again"), "{m}");
+        assert!(m.contains("The next statement reconnects"), "{m}");
     }
 
     #[test]

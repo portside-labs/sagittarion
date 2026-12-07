@@ -123,6 +123,42 @@ async fn a_lost_transaction_is_an_error_once() {
 }
 
 #[tokio::test]
+async fn lost_settings_are_an_error_once() {
+    let c = need!();
+    let d = connect(&c).await;
+    let admin = connect(&c).await;
+    run(&admin, "DROP SCHEMA IF EXISTS sag_reconnect_s CASCADE").await;
+    run(&admin, "CREATE SCHEMA sag_reconnect_s").await;
+    run(&admin, "CREATE TABLE sag_reconnect_s.t (n int)").await;
+    run(&d, "SET search_path = sag_reconnect_s").await;
+    assert_eq!(value(&d, "SHOW search_path").await, "sag_reconnect_s");
+    let pid = value(&d, "SELECT pg_backend_pid()").await;
+    value(&admin, &format!("SELECT pg_terminate_backend({pid})")).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // A write meant for sag_reconnect_s.t does not run in a new session, which would look for t elsewhere.
+    let (out, _) = run(&d, "INSERT INTO t VALUES (1)").await;
+    let e = error(&out);
+    assert!(e.contains("search_path") && e.contains("did not run"), "{e}");
+    // Once: the next statement runs, in the new session, with the server's search_path.
+    assert_ne!(value(&d, "SHOW search_path").await, "sag_reconnect_s");
+    run(&d, "SET search_path = sag_reconnect_s").await;
+    let (out, _) = run(&d, "INSERT INTO t VALUES (1)").await;
+    assert!(matches!(out.first(), Some(Outcome::Done { .. })), "{out:?}");
+    assert_eq!(value(&admin, "SELECT count(*) FROM sag_reconnect_s.t").await, "1");
+
+    // DISCARD ALL leaves nothing to lose: the next lost session is replaced without an error.
+    run(&d, "DISCARD ALL").await;
+    let pid = value(&d, "SELECT pg_backend_pid()").await;
+    value(&admin, &format!("SELECT pg_terminate_backend({pid})")).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (out, notices) = run(&d, "SELECT 1").await;
+    assert!(matches!(out.first(), Some(Outcome::Rows(_))), "{out:?}");
+    assert!(reconnected(&notices), "{notices:?}");
+    run(&admin, "DROP SCHEMA sag_reconnect_s CASCADE").await;
+}
+
+#[tokio::test]
 async fn an_abandoned_statement_keeps_the_session() {
     let c = need!();
     let d = connect(&c).await;
@@ -250,6 +286,24 @@ async fn a_dropped_connection_is_replaced() {
     let (out, notices) = run(&d, "SELECT 4").await;
     assert!(matches!(out.first(), Some(Outcome::Rows(_))), "{out:?}");
     assert!(reconnected(&notices), "{notices:?}");
+
+    // Dropped under a statement that writes, in a session with a setting: the error says it went too, once.
+    run(&d, "SET TIME ZONE 'Asia/Tokyo'").await;
+    proxy.drop_on_send.store(true, Ordering::Release);
+    let (out, _) = run(&d, "CREATE TEMP TABLE sag_reconnect_tz (n int)").await;
+    let e = error(&out);
+    assert!(e.contains("may or may not have taken effect") && e.contains("time zone went with it"), "{e}");
+    let (out, notices) = run(&d, "SELECT 5").await;
+    assert!(matches!(out.first(), Some(Outcome::Rows(_))), "{out:?}");
+    assert!(reconnected(&notices), "{notices:?}");
+
+    // Under one that reads: not sent again, since without the setting it could return something else.
+    run(&d, "SET TIME ZONE 'Asia/Tokyo'").await;
+    proxy.drop_on_send.store(true, Ordering::Release);
+    let (out, _) = run(&d, "SELECT now()::text").await;
+    let e = error(&out);
+    assert!(e.contains("time zone") && e.contains("did not run"), "{e}");
+    assert_ne!(value(&d, "SHOW TimeZone").await, "Asia/Tokyo");
 }
 
 #[tokio::test]
