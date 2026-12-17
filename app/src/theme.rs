@@ -8,10 +8,56 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::palettes::{Palette, Syntax, SyntaxId, ThemeId};
 
-pub const DANGER: Color32 = Color32::from_rgb(0xff, 0x5f, 0x57);
-pub const WARN: Color32 = Color32::from_rgb(0xe6, 0xa2, 0x3c);
-pub const OK: Color32 = Color32::from_rgb(0x66, 0xc8, 0x87);
-pub const INFO: Color32 = Color32::from_rgb(0x5b, 0x93, 0xff);
+// Status colours on a dark background, and deeper ones that stay readable on a light one.
+const DANGER: Color32 = Color32::from_rgb(0xff, 0x5f, 0x57);
+const WARN: Color32 = Color32::from_rgb(0xe6, 0xa2, 0x3c);
+const OK: Color32 = Color32::from_rgb(0x66, 0xc8, 0x87);
+const INFO: Color32 = Color32::from_rgb(0x5b, 0x93, 0xff);
+const DANGER_LIGHT: Color32 = Color32::from_rgb(0xd2, 0x2f, 0x24);
+const WARN_LIGHT: Color32 = Color32::from_rgb(0xa2, 0x60, 0x00);
+const OK_LIGHT: Color32 = Color32::from_rgb(0x1a, 0x7f, 0x45);
+const INFO_LIGHT: Color32 = Color32::from_rgb(0x25, 0x63, 0xeb);
+
+/// Light or dark, chosen outright or following the operating system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Appearance::System => "System",
+            Appearance::Light => "Light",
+            Appearance::Dark => "Dark",
+        }
+    }
+
+    /// What egui is told, so it follows the system and gives the native window (title bar, traffic lights) the
+    /// same look.
+    pub fn preference(self) -> egui::ThemePreference {
+        match self {
+            Appearance::System => egui::ThemePreference::System,
+            Appearance::Light => egui::ThemePreference::Light,
+            Appearance::Dark => egui::ThemePreference::Dark,
+        }
+    }
+
+    /// Whether to paint light, given what the system uses (`None` when it doesn't say, which means dark).
+    pub fn is_light(self, system: Option<egui::Theme>) -> bool {
+        match self {
+            Appearance::System => system == Some(egui::Theme::Light),
+            Appearance::Light => true,
+            Appearance::Dark => false,
+        }
+    }
+}
 
 /// Colours offered for connection groups (they tint the group's tabs).
 pub const GROUP_COLORS: [Color32; 6] = [
@@ -75,6 +121,8 @@ pub fn strong_family() -> FontFamily {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
     pub id: ThemeId,
+    /// Dark text on a light background.
+    pub light: bool,
     pub p: Palette,
     pub syntax: Syntax,
     pub accent: Color32,
@@ -82,6 +130,10 @@ pub struct Theme {
     pub accent_soft: Color32,
     pub selection: Color32,
     pub on_accent: Color32,
+    pub danger: Color32,
+    pub warn: Color32,
+    pub ok: Color32,
+    pub info: Color32,
     pub ui_size: f32,
     pub code_size: f32,
 }
@@ -118,17 +170,27 @@ pub fn to_hex(c: Color32) -> String {
 
 impl Theme {
     pub fn new(id: ThemeId, syntax: Option<SyntaxId>, accent: Color32, ui_size: f32, code_size: f32) -> Theme {
+        let light_theme = id.is_light();
+        let p = id.palette();
+        // A near-white accent (the default) would vanish on a light theme; there it becomes the theme's ink, the
+        // same high-contrast choice turned around.
+        let accent = if light_theme && luminance(accent) > 0.6 { p.text } else { accent };
         let light = luminance(accent) > 0.45;
         let strong = mix(accent, if light { Color32::BLACK } else { Color32::WHITE }, 0.14);
         Theme {
             id,
-            p: id.palette(),
-            syntax: syntax.unwrap_or(id.syntax()).colors(),
+            light: light_theme,
+            p,
+            syntax: syntax.unwrap_or(id.syntax()).colors(light_theme),
             accent,
             accent_strong: strong,
-            accent_soft: alpha(accent, if light { 0.12 } else { 0.18 }),
-            selection: alpha(accent, if light { 0.22 } else { 0.30 }),
+            accent_soft: alpha(accent, if light || light_theme { 0.12 } else { 0.18 }),
+            selection: alpha(accent, if light || light_theme { 0.22 } else { 0.30 }),
             on_accent: if light { Color32::from_rgb(0x11, 0x13, 0x18) } else { Color32::WHITE },
+            danger: if light_theme { DANGER_LIGHT } else { DANGER },
+            warn: if light_theme { WARN_LIGHT } else { WARN },
+            ok: if light_theme { OK_LIGHT } else { OK },
+            info: if light_theme { INFO_LIGHT } else { INFO },
             ui_size,
             code_size,
         }
@@ -144,6 +206,26 @@ impl Theme {
 
     pub fn strong_font(&self, size: f32) -> FontId {
         FontId::new(size, strong_family())
+    }
+
+    /// Shadow under dialogs; softer on light themes, where a dark one looks like a smudge.
+    pub fn window_shadow(&self) -> Shadow {
+        Shadow {
+            offset: [0, 10],
+            blur: 30,
+            spread: 0,
+            color: Color32::from_black_alpha(if self.light { 40 } else { 115 }),
+        }
+    }
+
+    /// Shadow under menus, popups and toasts.
+    pub fn popup_shadow(&self) -> Shadow {
+        Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(if self.light { 32 } else { 100 }),
+        }
     }
 
     /// The egui style for this theme.
@@ -174,26 +256,31 @@ impl Theme {
             style.animation_time = 0.08;
 
             let v = &mut style.visuals;
-            v.dark_mode = true;
+            v.dark_mode = !t.light;
             v.override_text_color = None;
             // Light text on a dark background drawn straight from glyph coverage looks thin and grey next to
             // native apps. A gamma of about 1/3 (egui's dark default is close to 1/2) fills out the stems the way
-            // the system's font smoothing does, without blurring dark text on light buttons.
-            v.text_options.color_transfer_function = egui::epaint::FontColorTransferFunction::Gamma(0.34);
+            // the system's font smoothing does, without blurring dark text on light buttons. Dark text on a light
+            // background reads well as it is, so light themes keep egui's light default.
+            v.text_options.color_transfer_function = if t.light {
+                egui::epaint::FontColorTransferFunction::LIGHT_MODE_DEFAULT
+            } else {
+                egui::epaint::FontColorTransferFunction::Gamma(0.34)
+            };
             v.panel_fill = p.bg;
             v.window_fill = p.bg_elev;
             v.window_stroke = Stroke::new(1.0, p.border_strong);
             v.window_corner_radius = CornerRadius::same(10);
             v.menu_corner_radius = CornerRadius::same(8);
-            v.window_shadow = Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(115) };
-            v.popup_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(100) };
+            v.window_shadow = t.window_shadow();
+            v.popup_shadow = t.popup_shadow();
             v.extreme_bg_color = p.bg_input;
             v.text_edit_bg_color = Some(p.bg_input);
             v.faint_bg_color = p.bg_hover;
             v.code.bg_color = p.bg_panel;
-            v.hyperlink_color = INFO;
-            v.warn_fg_color = WARN;
-            v.error_fg_color = DANGER;
+            v.hyperlink_color = t.info;
+            v.warn_fg_color = t.warn;
+            v.error_fg_color = t.danger;
             v.selection.bg_fill = t.selection;
             v.selection.stroke = Stroke::new(1.0, p.text);
             v.text_cursor.stroke = Stroke::new(1.5, p.text);
@@ -309,9 +396,44 @@ mod tests {
             let r = contrast(p.text_faint, p.bg_elev);
             assert!(r >= 7.0, "{id:?} text_faint on bg_elev: {r:.2}");
             for s in SyntaxId::ALL {
-                let r = contrast(s.colors().comment, p.bg_editor);
+                let c = s.colors(id.is_light());
+                let r = contrast(c.comment, p.bg_editor);
                 assert!(r >= 5.0, "{id:?} {s:?} comment: {r:.2}");
+                for (name, c) in [("keyword", c.keyword), ("string", c.string), ("number", c.number)] {
+                    let r = contrast(c, p.bg_editor);
+                    assert!(r >= 4.5, "{id:?} {s:?} {name}: {r:.2}");
+                }
             }
         }
+    }
+
+    /// Every theme is in exactly one of the light and dark lists, and on the right one.
+    #[test]
+    fn light_and_dark_lists() {
+        for id in ThemeId::ALL {
+            assert_eq!(ThemeId::LIGHT.contains(&id), id.is_light(), "{id:?}");
+            assert_ne!(ThemeId::LIGHT.contains(&id), ThemeId::DARK.contains(&id), "{id:?}");
+            assert_eq!(luminance(id.palette().bg) > 0.5, id.is_light(), "{id:?}");
+        }
+    }
+
+    /// The default white accent stays visible on a light theme, and other accents are kept as chosen.
+    #[test]
+    fn accent_on_light_themes() {
+        let t = Theme::new(ThemeId::Paper, None, Color32::WHITE, 13.0, 12.5);
+        assert_eq!(t.accent, t.p.text);
+        assert!(contrast(t.accent, t.p.bg) > 15.0);
+        let blue = Color32::from_rgb(0x5b, 0x93, 0xff);
+        assert_eq!(Theme::new(ThemeId::Paper, None, blue, 13.0, 12.5).accent, blue);
+        assert_eq!(Theme::new(ThemeId::Charcoal, None, Color32::WHITE, 13.0, 12.5).accent, Color32::WHITE);
+    }
+
+    #[test]
+    fn appearance_follows_system() {
+        assert!(Appearance::System.is_light(Some(egui::Theme::Light)));
+        assert!(!Appearance::System.is_light(Some(egui::Theme::Dark)));
+        assert!(!Appearance::System.is_light(None));
+        assert!(Appearance::Light.is_light(Some(egui::Theme::Dark)));
+        assert!(!Appearance::Dark.is_light(Some(egui::Theme::Light)));
     }
 }

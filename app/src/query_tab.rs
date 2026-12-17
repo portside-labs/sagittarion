@@ -11,7 +11,6 @@ use crate::results::{ResultsPane, child};
 use crate::session::{Action, Conn, UiEnv};
 use crate::store::{LIMITS, limit_label};
 use crate::task::runtime;
-use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
 
 pub struct QueryTab {
@@ -250,7 +249,7 @@ impl QueryTab {
                         ));
                     }
                     if conn.driver.in_transaction() {
-                        ui.label(RichText::new("In transaction").font(theme.small_font()).color(theme::WARN))
+                        ui.label(RichText::new("In transaction").font(theme.small_font()).color(theme.warn))
                             .on_hover_text("Run COMMIT or ROLLBACK to end it.");
                     }
                     if conn.read_only {

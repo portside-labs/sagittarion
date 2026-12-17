@@ -46,6 +46,10 @@ pub(crate) struct Document {
     /// Bumped on every change to the text (or the dialect).
     pub version: u64,
     layout_key: Option<(u64, u32, u32)>,
+    /// The font texture's text options and how full it was after the last layout. Galleys point into that
+    /// texture, and egui rebuilds it when the options or fonts change (light and dark themes render text
+    /// differently) or when it fills up; then they must be laid out again.
+    atlas: Option<(egui::epaint::text::TextOptions, f32)>,
     merged: Option<Arc<Galley>>,
     /// First row of each line in the merged galley; one more entry than lines.
     row_start: Vec<u32>,
@@ -59,6 +63,7 @@ impl Document {
             lines: Vec::new(),
             version: 0,
             layout_key: None,
+            atlas: None,
             merged: None,
             row_start: Vec::new(),
         };
@@ -267,13 +272,16 @@ impl Document {
     pub fn galley(&mut self, ctx: &Context, style: &EditorStyle, wrap_width: f32) -> Arc<Galley> {
         let ppp = ctx.pixels_per_point();
         let key = (style.layout_key(), wrap_width.round().to_bits(), ppp.to_bits());
-        if self.layout_key != Some(key) {
+        let (options, fill) = ctx.fonts(|f| (*f.options(), f.font_atlas_fill_ratio()));
+        let rebuilt = self.atlas.is_some_and(|(o, f)| o != options || fill < f);
+        if self.layout_key != Some(key) || rebuilt {
             for l in &mut self.lines {
                 l.galley = None;
             }
             self.merged = None;
             self.layout_key = Some(key);
         }
+        self.atlas = Some((options, fill));
         if let Some(m) = &self.merged {
             return m.clone();
         }

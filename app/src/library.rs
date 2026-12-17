@@ -522,7 +522,7 @@ impl SaveDialog {
                 ui.label(
                     RichText::new("There's already a query with this name in this folder.")
                         .font(theme.small_font())
-                        .color(crate::theme::WARN),
+                        .color(theme.warn),
                 );
             }
             ui.add_space(10.0);

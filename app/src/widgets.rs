@@ -324,13 +324,13 @@ pub fn button_enabled(
                 (if pressed || hovered { theme.accent_strong } else { theme.accent }, theme.on_accent, Stroke::NONE)
             }
             ButtonKind::Danger => (
-                if hovered { theme::alpha(theme::DANGER, 0.28) } else { theme::alpha(theme::DANGER, 0.16) },
-                theme::DANGER,
+                if hovered { theme::alpha(theme.danger, 0.28) } else { theme::alpha(theme.danger, 0.16) },
+                theme.danger,
                 Stroke::NONE,
             ),
             ButtonKind::Success => (
-                if hovered { theme::alpha(theme::OK, 0.30) } else { theme::alpha(theme::OK, 0.18) },
-                theme::OK,
+                if hovered { theme::alpha(theme.ok, 0.30) } else { theme::alpha(theme.ok, 0.18) },
+                theme.ok,
                 Stroke::NONE,
             ),
             ButtonKind::Ghost => (
@@ -573,20 +573,15 @@ impl Toasts {
                 for (i, t) in self.list.iter().enumerate() {
                     let color = match t.kind {
                         ToastKind::Info => theme.p.text_muted,
-                        ToastKind::Success => theme::OK,
-                        ToastKind::Error => theme::DANGER,
+                        ToastKind::Success => theme.ok,
+                        ToastKind::Error => theme.danger,
                     };
                     let resp = egui::Frame::NONE
                         .fill(theme.p.bg_elev)
                         .stroke(Stroke::new(1.0, theme.p.border_strong))
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(egui::Margin::symmetric(12, 9))
-                        .shadow(egui::epaint::Shadow {
-                            offset: [0, 6],
-                            blur: 18,
-                            spread: 0,
-                            color: Color32::from_black_alpha(90),
-                        })
+                        .shadow(theme.popup_shadow())
                         .show(ui, |ui| {
                             ui.set_width(340.0);
                             ui.horizontal(|ui| {

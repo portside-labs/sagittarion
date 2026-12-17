@@ -1,6 +1,7 @@
-// Generated from the original app's styles.css ([data-theme] and [data-syntax] blocks), with the secondary text and
-// comment colours raised for contrast against each theme's background (see `tests::text_contrast` in theme.rs).
-// Edit with care.
+// The dark themes and code colours are generated from the original app's styles.css ([data-theme] and [data-syntax]
+// blocks), with the secondary text and comment colours raised for contrast against each theme's background (see
+// `tests::text_contrast` in theme.rs). The light themes and the light code colours are drawn to the same contrast
+// targets. Edit with care.
 
 use egui::Color32;
 
@@ -59,6 +60,9 @@ pub enum ThemeId {
     Plum,
     Moss,
     Umber,
+    Paper,
+    Mist,
+    Sand,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -75,8 +79,26 @@ pub enum SyntaxId {
 }
 
 impl ThemeId {
-    pub const ALL: [ThemeId; 6] =
+    pub const DARK: [ThemeId; 6] =
         [ThemeId::Charcoal, ThemeId::Cobalt, ThemeId::Midnight, ThemeId::Plum, ThemeId::Moss, ThemeId::Umber];
+    pub const LIGHT: [ThemeId; 3] = [ThemeId::Paper, ThemeId::Mist, ThemeId::Sand];
+    #[cfg(test)]
+    pub const ALL: [ThemeId; 9] = [
+        ThemeId::Charcoal,
+        ThemeId::Cobalt,
+        ThemeId::Midnight,
+        ThemeId::Plum,
+        ThemeId::Moss,
+        ThemeId::Umber,
+        ThemeId::Paper,
+        ThemeId::Mist,
+        ThemeId::Sand,
+    ];
+
+    /// Dark text on a light background.
+    pub fn is_light(self) -> bool {
+        matches!(self, ThemeId::Paper | ThemeId::Mist | ThemeId::Sand)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -86,6 +108,9 @@ impl ThemeId {
             ThemeId::Plum => "Plum",
             ThemeId::Moss => "Moss",
             ThemeId::Umber => "Umber",
+            ThemeId::Paper => "Paper",
+            ThemeId::Mist => "Mist",
+            ThemeId::Sand => "Sand",
         }
     }
 
@@ -98,6 +123,9 @@ impl ThemeId {
             ThemeId::Plum => SyntaxId::Iris,
             ThemeId::Moss => SyntaxId::Meadow,
             ThemeId::Umber => SyntaxId::Ember,
+            ThemeId::Paper => SyntaxId::Blossom,
+            ThemeId::Mist => SyntaxId::Ocean,
+            ThemeId::Sand => SyntaxId::Ember,
         }
     }
 
@@ -277,6 +305,93 @@ impl ThemeId {
                 scrollbar_hover: rgb(0x5a, 0x4c, 0x41),
                 bg_selected: rgb(0x34, 0x27, 0x1d),
             },
+            ThemeId::Paper => Palette {
+                bg: rgb(0xf7, 0xf7, 0xf8),
+                bg_elev: rgb(0xff, 0xff, 0xff),
+                bg_panel: rgb(0xf0, 0xf0, 0xf2),
+                bg_titlebar: rgb(0xeb, 0xeb, 0xed),
+                bg_editor: rgb(0xff, 0xff, 0xff),
+                bg_hover: rgb(0xea, 0xea, 0xed),
+                bg_active: rgb(0xe3, 0xe3, 0xe7),
+                bg_input: rgb(0xff, 0xff, 0xff),
+                bg_fill_hover: rgb(0xe8, 0xe8, 0xec),
+                bg_fill_press: rgb(0xdd, 0xdd, 0xe2),
+                bg_fill_selected: rgb(0xe1, 0xe1, 0xe6),
+                border: rgb(0xe4, 0xe4, 0xe8),
+                border_strong: rgb(0xd3, 0xd3, 0xd9),
+                border_focus: rgb(0xa6, 0xa7, 0xb0),
+                text: rgb(0x11, 0x12, 0x16),
+                text_muted: rgb(0x25, 0x26, 0x2d),
+                text_faint: rgb(0x48, 0x49, 0x52),
+                text_dim: rgb(0x65, 0x67, 0x70),
+                line_number: rgb(0x75, 0x77, 0x7f),
+                code_text: rgb(0x16, 0x17, 0x1c),
+                tree_text_strong: rgb(0x0d, 0x0e, 0x12),
+                tree_text: rgb(0x25, 0x26, 0x2d),
+                tree_meta: rgb(0x4f, 0x51, 0x5b),
+                tree_heading: rgb(0x48, 0x49, 0x52),
+                scrollbar: rgb(0xc3, 0xc5, 0xcc),
+                scrollbar_hover: rgb(0xa7, 0xaa, 0xb3),
+                bg_selected: rgb(0xdd, 0xe1, 0xea),
+            },
+            ThemeId::Mist => Palette {
+                bg: rgb(0xf4, 0xf6, 0xfa),
+                bg_elev: rgb(0xff, 0xff, 0xff),
+                bg_panel: rgb(0xec, 0xef, 0xf5),
+                bg_titlebar: rgb(0xe7, 0xea, 0xf1),
+                bg_editor: rgb(0xfb, 0xfc, 0xfe),
+                bg_hover: rgb(0xe6, 0xe9, 0xf0),
+                bg_active: rgb(0xde, 0xe2, 0xeb),
+                bg_input: rgb(0xff, 0xff, 0xff),
+                bg_fill_hover: rgb(0xe3, 0xe7, 0xef),
+                bg_fill_press: rgb(0xd7, 0xdc, 0xe7),
+                bg_fill_selected: rgb(0xdb, 0xe0, 0xea),
+                border: rgb(0xdf, 0xe3, 0xeb),
+                border_strong: rgb(0xcd, 0xd3, 0xdf),
+                border_focus: rgb(0x9e, 0xa7, 0xba),
+                text: rgb(0x0e, 0x12, 0x20),
+                text_muted: rgb(0x21, 0x25, 0x33),
+                text_faint: rgb(0x43, 0x48, 0x5a),
+                text_dim: rgb(0x60, 0x67, 0x7a),
+                line_number: rgb(0x70, 0x76, 0x87),
+                code_text: rgb(0x13, 0x18, 0x29),
+                tree_text_strong: rgb(0x0b, 0x0f, 0x1c),
+                tree_text: rgb(0x21, 0x25, 0x33),
+                tree_meta: rgb(0x4b, 0x51, 0x64),
+                tree_heading: rgb(0x43, 0x48, 0x5a),
+                scrollbar: rgb(0xbe, 0xc5, 0xd3),
+                scrollbar_hover: rgb(0xa2, 0xab, 0xbd),
+                bg_selected: rgb(0xd6, 0xde, 0xee),
+            },
+            ThemeId::Sand => Palette {
+                bg: rgb(0xf8, 0xf5, 0xef),
+                bg_elev: rgb(0xff, 0xfd, 0xf9),
+                bg_panel: rgb(0xf1, 0xec, 0xe3),
+                bg_titlebar: rgb(0xec, 0xe6, 0xdb),
+                bg_editor: rgb(0xfd, 0xfb, 0xf7),
+                bg_hover: rgb(0xeb, 0xe5, 0xda),
+                bg_active: rgb(0xe4, 0xdd, 0xd0),
+                bg_input: rgb(0xff, 0xfd, 0xf9),
+                bg_fill_hover: rgb(0xe8, 0xe1, 0xd5),
+                bg_fill_press: rgb(0xdd, 0xd5, 0xc7),
+                bg_fill_selected: rgb(0xe1, 0xd9, 0xcc),
+                border: rgb(0xe5, 0xdf, 0xd4),
+                border_strong: rgb(0xd6, 0xce, 0xc0),
+                border_focus: rgb(0xad, 0xa3, 0x92),
+                text: rgb(0x1c, 0x16, 0x0f),
+                text_muted: rgb(0x2b, 0x24, 0x1c),
+                text_faint: rgb(0x50, 0x47, 0x3c),
+                text_dim: rgb(0x70, 0x65, 0x59),
+                line_number: rgb(0x7e, 0x74, 0x68),
+                code_text: rgb(0x21, 0x1a, 0x12),
+                tree_text_strong: rgb(0x18, 0x12, 0x0b),
+                tree_text: rgb(0x2b, 0x24, 0x1c),
+                tree_meta: rgb(0x59, 0x4f, 0x44),
+                tree_heading: rgb(0x50, 0x47, 0x3c),
+                scrollbar: rgb(0xcb, 0xc2, 0xb4),
+                scrollbar_hover: rgb(0xb2, 0xa8, 0x98),
+                bg_selected: rgb(0xe6, 0xdc, 0xcb),
+            },
         }
     }
 }
@@ -306,7 +421,11 @@ impl SyntaxId {
         }
     }
 
-    pub fn colors(self) -> Syntax {
+    /// The colours for a dark background, or with `light`, deeper ones of the same hues for a light background.
+    pub fn colors(self, light: bool) -> Syntax {
+        if light {
+            return self.light_colors();
+        }
         match self {
             SyntaxId::Blossom => Syntax {
                 keyword: rgb(0xe6, 0x8c, 0xc6),
@@ -355,6 +474,59 @@ impl SyntaxId {
                 string: rgb(0xa9, 0xab, 0xb5),
                 number: rgb(0xa9, 0xab, 0xb5),
                 comment: rgb(0x8e, 0x90, 0x98),
+            },
+        }
+    }
+
+    fn light_colors(self) -> Syntax {
+        match self {
+            SyntaxId::Blossom => Syntax {
+                keyword: rgb(0xb4, 0x23, 0x7e),
+                string: rgb(0xa7, 0x5a, 0x12),
+                number: rgb(0xa7, 0x5a, 0x12),
+                comment: rgb(0x67, 0x6a, 0x74),
+            },
+            SyntaxId::Twilight => Syntax {
+                keyword: rgb(0x6b, 0x3f, 0xd4),
+                string: rgb(0x3f, 0x7d, 0x1e),
+                number: rgb(0xb2, 0x56, 0x0f),
+                comment: rgb(0x5d, 0x66, 0x90),
+            },
+            SyntaxId::Iris => Syntax {
+                keyword: rgb(0x8a, 0x3f, 0xd1),
+                string: rgb(0x9a, 0x62, 0x00),
+                number: rgb(0xc0, 0x39, 0x4f),
+                comment: rgb(0x6c, 0x65, 0x80),
+            },
+            SyntaxId::Meadow => Syntax {
+                keyword: rgb(0xa8, 0x33, 0x7f),
+                string: rgb(0x6f, 0x6a, 0x00),
+                number: rgb(0xb4, 0x50, 0x1f),
+                comment: rgb(0x5b, 0x6d, 0x60),
+            },
+            SyntaxId::Ember => Syntax {
+                keyword: rgb(0xc2, 0x45, 0x1c),
+                string: rgb(0x5f, 0x70, 0x10),
+                number: rgb(0xa8, 0x3f, 0x7d),
+                comment: rgb(0x74, 0x68, 0x5a),
+            },
+            SyntaxId::Classic => Syntax {
+                keyword: rgb(0xa6, 0x26, 0xa4),
+                string: rgb(0x3b, 0x81, 0x3b),
+                number: rgb(0x98, 0x68, 0x01),
+                comment: rgb(0x65, 0x6a, 0x75),
+            },
+            SyntaxId::Ocean => Syntax {
+                keyword: rgb(0x0b, 0x6f, 0xc2),
+                string: rgb(0x11, 0x80, 0x6a),
+                number: rgb(0xa3, 0x64, 0x00),
+                comment: rgb(0x5b, 0x6c, 0x80),
+            },
+            SyntaxId::Mono => Syntax {
+                keyword: rgb(0x11, 0x12, 0x16),
+                string: rgb(0x5a, 0x5c, 0x66),
+                number: rgb(0x5a, 0x5c, 0x66),
+                comment: rgb(0x68, 0x6a, 0x73),
             },
         }
     }
