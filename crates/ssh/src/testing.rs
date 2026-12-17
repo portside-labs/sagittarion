@@ -62,6 +62,8 @@ struct Stats {
     execs: AtomicUsize,
     forwards: AtomicUsize,
     active_forwards: AtomicUsize,
+    /// Cancelled by [`TestServer::drop_connections`]; connections accepted after that get a new one.
+    kick: std::sync::Mutex<CancellationToken>,
 }
 
 impl TestServer {
@@ -100,10 +102,16 @@ impl TestServer {
                         let handler = Srv { cfg: cfg.clone(), channels: HashMap::new(), stats: st2.clone() };
                         let config = config.clone();
                         let stop = s2.clone();
+                        let kick = st2.kick.lock().unwrap_or_else(|e| e.into_inner()).clone();
                         tokio::spawn(async move {
                             if let Ok(running) = server::run_stream(config, sock, handler).await {
+                                let handle = running.handle();
                                 tokio::select! {
                                     _ = stop.cancelled() => {}
+                                    _ = kick.cancelled() => {
+                                        // The session runs on its own task: end it from the server's side.
+                                        let _ = handle.disconnect(russh::Disconnect::ByApplication, "kicked".into(), "en".into()).await;
+                                    }
                                     _ = running => {}
                                 }
                             }
@@ -138,6 +146,13 @@ impl TestServer {
 
     pub fn stop(&self) {
         self.stop.cancel();
+    }
+
+    /// Cuts every open connection, as a network drop or a server restart would, and keeps accepting new ones.
+    pub fn drop_connections(&self) {
+        let mut k = self.stats.kick.lock().unwrap_or_else(|e| e.into_inner());
+        k.cancel();
+        *k = CancellationToken::new();
     }
 }
 
