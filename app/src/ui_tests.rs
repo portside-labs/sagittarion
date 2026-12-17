@@ -728,7 +728,11 @@ fn routines_and_triggers() {
     h.get_by_label("Demo shop").click();
     h.run_steps(3);
     h.get_by_label("Connect").click();
-    wait_until(&mut h, "the sidebar", Duration::from_secs(20), |h| h.query_by_label("Views").is_some());
+    // Wait for the groups' contents too: rows that arrive after the right-click's position was taken push
+    // "Views" down, the click lands on another row, and no menu opens (seen on loaded CI runners).
+    wait_until(&mut h, "the sidebar", Duration::from_secs(20), |h| {
+        h.query_by_label("Views").is_some() && !h.state_mut().sessions_mut()[0].tree.is_loading_for_tests()
+    });
 
     // Right-click a group: a new one from its starting point.
     h.get_by_label("Views").click_secondary();
