@@ -367,6 +367,85 @@ async fn tunnels_forward_many_connections_and_clean_up() {
     s.close().await;
 }
 
+/// One round trip through `addr`.
+async fn echo_once(addr: std::net::SocketAddr) -> anyhow::Result<()> {
+    let mut c = tokio::net::TcpStream::connect(addr).await?;
+    c.write_all(b"ping").await?;
+    let mut buf = [0u8; 4];
+    tokio::time::timeout(Duration::from_secs(10), c.read_exact(&mut buf)).await??;
+    anyhow::ensure!(&buf == b"ping", "echoed {buf:?}");
+    Ok(())
+}
+
+async fn wait_closed(s: &SshSession) {
+    for _ in 0..100 {
+        if s.is_closed() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the session did not notice the dropped connection");
+}
+
+#[tokio::test]
+async fn reconnecting_tunnel_survives_a_dropped_connection() {
+    let env = Env::new();
+    let server = password_server(&env).await;
+    let (echo, _stop) = echo_server().await.unwrap();
+    let mut opts = env.opts(&server, SshAuth::Password, Recorder::new(true));
+    opts.password = Some("pw".into());
+    let s = connect(&env, opts.clone(), env.ov()).await.unwrap();
+    let tunnel = s.forward_reconnecting_with("127.0.0.1", echo.port(), opts, env.ov()).await.unwrap();
+    echo_once(tunnel.local_addr).await.unwrap();
+    assert_eq!(server.connections(), 1);
+
+    // The SSH connection drops: the next connection to the same local port makes a new one.
+    server.drop_connections();
+    wait_closed(&s).await;
+    echo_once(tunnel.local_addr).await.unwrap();
+    assert_eq!(tunnel.reconnects(), 1);
+    assert_eq!(server.connections(), 2);
+    assert!(!tunnel.session().is_closed());
+    assert!(tunnel.last_error().is_none(), "{:?}", tunnel.last_error());
+
+    // Several connections at once after a drop share one new SSH connection.
+    server.drop_connections();
+    wait_closed(&tunnel.session()).await;
+    let addr = tunnel.local_addr;
+    let tasks: Vec<_> = (0..8).map(|_| tokio::spawn(echo_once(addr))).collect();
+    for t in tasks {
+        t.await.unwrap().unwrap();
+    }
+    assert_eq!(tunnel.reconnects(), 2);
+    assert_eq!(server.connections(), 3);
+
+    // When reconnecting fails, the reason is kept for the driver's error message.
+    let session = tunnel.session();
+    server.drop_connections();
+    wait_closed(&session).await;
+    server.stop();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut buf = [0u8; 4];
+    let n = tokio::time::timeout(Duration::from_secs(20), c.read(&mut buf)).await.unwrap().unwrap_or(0);
+    assert_eq!(n, 0);
+    assert!(tunnel.last_error().unwrap_or_default().contains("connecting again failed"), "{:?}", tunnel.last_error());
+}
+
+#[tokio::test]
+async fn plain_tunnel_closes_with_its_session() {
+    let env = Env::new();
+    let server = password_server(&env).await;
+    let (echo, _stop) = echo_server().await.unwrap();
+    let s = connect(&env, env.opts(&server, SshAuth::Password, Recorder::new(true)), env.ov()).await.unwrap();
+    let tunnel = s.forward("127.0.0.1", echo.port()).await.unwrap();
+    server.drop_connections();
+    wait_closed(&s).await;
+    assert!(echo_once(tunnel.local_addr).await.is_err());
+    assert_eq!(tunnel.reconnects(), 0);
+    assert_eq!(server.connections(), 1);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn sftp_listing() {
