@@ -15,7 +15,7 @@ use crate::export::{self, ExportJob, Rows};
 use crate::grid_model::{ResultModel, RowView, visible_columns};
 use crate::styles::Styles;
 use crate::task::{self, Task};
-use crate::theme::{self, Theme};
+use crate::theme::Theme;
 use crate::widgets::{self, ButtonKind, Icon, Toasts};
 
 /// Lays out `f` in `rect`.
@@ -531,11 +531,11 @@ impl ResultsPane {
             Outcome::Error { statement, error, elapsed, .. } => {
                 child(ui, body.shrink(16.0), |ui| {
                     ui.horizontal(|ui| {
-                        widgets::icon(ui, Icon::Close, 16.0, theme::DANGER);
+                        widgets::icon(ui, Icon::Close, 16.0, theme.danger);
                         ui.label(
                             RichText::new(if error == "Cancelled" { "Cancelled" } else { "Error" })
                                 .font(theme.strong_font(theme.ui_size + 1.0))
-                                .color(theme::DANGER),
+                                .color(theme.danger),
                         );
                     });
                     ui.add_space(4.0);
@@ -688,8 +688,8 @@ fn chip_label(i: usize, o: &Outcome, theme: &Theme) -> (String, egui::Color32) {
             (format!("{} · {} affected", i + 1, format::group_digits(*n)), theme.p.text_muted)
         }
         Outcome::Done { .. } => (format!("{} · Done", i + 1), theme.p.text_muted),
-        Outcome::Error { error, .. } if error == "Cancelled" => (format!("{} · Cancelled", i + 1), theme::WARN),
-        Outcome::Error { .. } => (format!("{} · Error", i + 1), theme::DANGER),
+        Outcome::Error { error, .. } if error == "Cancelled" => (format!("{} · Cancelled", i + 1), theme.warn),
+        Outcome::Error { .. } => (format!("{} · Error", i + 1), theme.danger),
     }
 }
 
@@ -719,11 +719,11 @@ fn rows_status(ui: &mut Ui, theme: &Theme, rs: &ResultSet, view: &ResultView) {
     parts.push(format::bytes(rs.memory_bytes()));
     ui.label(RichText::new(parts.join("  ·  ")).font(small.clone()).color(muted));
     if st.truncated {
-        ui.label(RichText::new("Row limit reached").font(small.clone()).color(theme::WARN))
+        ui.label(RichText::new("Row limit reached").font(small.clone()).color(theme.warn))
             .on_hover_text("More rows are available. Raise the limit next to Run to fetch them.");
     }
     if st.cancelled {
-        ui.label(RichText::new("Cancelled").font(small.clone()).color(theme::WARN));
+        ui.label(RichText::new("Cancelled").font(small.clone()).color(theme.warn));
     }
     if !st.finished {
         ui.label(RichText::new("Loading…").font(small).color(theme.p.text_muted));

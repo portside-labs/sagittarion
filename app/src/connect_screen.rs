@@ -277,7 +277,7 @@ impl ConnectScreen {
                                 ui.close();
                             }
                             ui.separator();
-                            if ui.button(RichText::new("Delete").color(theme::DANGER)).clicked() {
+                            if ui.button(RichText::new("Delete").color(theme.danger)).clicked() {
                                 self.confirm_delete = Some(id.clone());
                                 ui.close();
                             }
@@ -942,12 +942,12 @@ impl ConnectScreen {
             match r {
                 Ok(v) => {
                     ui.horizontal(|ui| {
-                        widgets::icon(ui, Icon::Check, 14.0, theme::OK);
-                        ui.label(RichText::new(format!("Connected · {v}")).color(theme::OK));
+                        widgets::icon(ui, Icon::Check, 14.0, theme.ok);
+                        ui.label(RichText::new(format!("Connected · {v}")).color(theme.ok));
                     });
                 }
                 Err(e) => {
-                    ui.add(egui::Label::new(RichText::new(e).color(theme::DANGER)).wrap().selectable(true));
+                    ui.add(egui::Label::new(RichText::new(e).color(theme.danger)).wrap().selectable(true));
                 }
             }
         }

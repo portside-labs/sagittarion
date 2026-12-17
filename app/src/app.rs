@@ -30,6 +30,8 @@ struct Connecting {
 pub struct SagApp {
     store: Store,
     settings: Settings,
+    /// Whether the system was light or dark when the theme was last built.
+    applied_system: Option<egui::Theme>,
     applied: Option<Settings>,
     theme: Theme,
     styles: Styles,
@@ -66,7 +68,8 @@ impl SagApp {
     pub fn with_store(cc: &eframe::CreationContext<'_>, store: Store) -> SagApp {
         let ctx = cc.egui_ctx.clone();
         let settings = store.load_settings();
-        let theme = theme_of(&settings);
+        ctx.set_theme(settings.appearance.preference());
+        let theme = theme_of(&settings, ctx.system_theme());
         theme::install_fonts(&ctx, settings.code_font);
         theme.apply(&ctx);
         let styles = Styles::new(&theme);
@@ -75,6 +78,7 @@ impl SagApp {
         let profiles = store.load_profiles();
         let mut app = SagApp {
             applied: Some(settings.clone()),
+            applied_system: ctx.system_theme(),
             settings,
             theme,
             styles,
@@ -115,6 +119,11 @@ impl SagApp {
     #[cfg(test)]
     pub fn chrome_mut(&mut self) -> &mut Chrome {
         &mut self.chrome
+    }
+
+    #[cfg(test)]
+    pub fn theme(&self) -> &Theme {
+        &self.theme
     }
 
     #[cfg(test)]
@@ -229,26 +238,38 @@ impl SagApp {
     }
 
     fn apply_settings(&mut self, ctx: &egui::Context) {
-        if self.applied.as_ref() == Some(&self.settings) {
+        // The system can switch between light and dark at any time; with "System" the theme follows it.
+        let system = ctx.system_theme();
+        if self.applied.as_ref() == Some(&self.settings) && system == self.applied_system {
             return;
         }
+        let system_changed = system != self.applied_system;
+        self.applied_system = system;
         let old = self.applied.take();
+        if old.as_ref().is_none_or(|o| o.appearance != self.settings.appearance) {
+            ctx.set_theme(self.settings.appearance.preference());
+        }
         if old.as_ref().is_none_or(|o| o.code_font != self.settings.code_font) {
             theme::install_fonts(ctx, self.settings.code_font);
         }
-        let looks_changed = old.as_ref().is_none_or(|o| {
-            o.theme != self.settings.theme
-                || o.syntax != self.settings.syntax
-                || o.accent != self.settings.accent
-                || o.ui_size != self.settings.ui_size
-                || o.code_size != self.settings.code_size
-        });
+        let looks_changed = system_changed
+            || old.as_ref().is_none_or(|o| {
+                o.theme != self.settings.theme
+                    || o.light_theme != self.settings.light_theme
+                    || o.appearance != self.settings.appearance
+                    || o.syntax != self.settings.syntax
+                    || o.accent != self.settings.accent
+                    || o.ui_size != self.settings.ui_size
+                    || o.code_size != self.settings.code_size
+            });
         if looks_changed {
-            self.theme = theme_of(&self.settings);
+            self.theme = theme_of(&self.settings, system);
             self.theme.apply(ctx);
             self.styles = Styles::new(&self.theme);
         }
-        self.store.save_settings(&self.settings);
+        if old.as_ref() != Some(&self.settings) {
+            self.store.save_settings(&self.settings);
+        }
         self.applied = Some(self.settings.clone());
     }
 
@@ -455,7 +476,7 @@ impl SagApp {
                             );
                         }
                         if s.is_busy() {
-                            ui.painter().circle_filled(pos2(rect.right() - 4.0, rect.top() + 4.0), 3.5, theme::INFO);
+                            ui.painter().circle_filled(pos2(rect.right() - 4.0, rect.top() + 4.0), 3.5, theme.info);
                         }
                         let resp = resp.on_hover_text(format!("{}\n{}", s.label(), s.config.target()));
                         if resp.clicked() {
@@ -493,9 +514,11 @@ enum StripAction {
     Settings,
 }
 
-pub(crate) fn theme_of(s: &Settings) -> Theme {
+/// The theme the settings call for, given whether the system is light or dark (`None`: not known, taken as dark).
+pub(crate) fn theme_of(s: &Settings, system: Option<egui::Theme>) -> Theme {
     let accent = theme::parse_hex(&s.accent).unwrap_or(egui::Color32::WHITE);
-    Theme::new(s.theme, s.syntax, accent, s.ui_size.clamp(10.0, 18.0), s.code_size.clamp(9.0, 22.0))
+    let id = if s.appearance.is_light(system) { s.light_theme } else { s.theme };
+    Theme::new(id, s.syntax, accent, s.ui_size.clamp(10.0, 18.0), s.code_size.clamp(9.0, 22.0))
 }
 
 /// One connection in the strip, its left edge at `x` and centred on `y`. Returns its right edge.
@@ -606,7 +629,7 @@ fn group_label(
     let hovered = resp.hovered();
     let fill = theme::mix(theme.p.bg_titlebar, color, if hovered { 0.3 } else { 0.22 });
     let line = if hovered { color } else { theme::mix(theme.p.bg_titlebar, color, 0.6) };
-    let ink = theme::mix(color, Color32::WHITE, 0.4);
+    let ink = theme::mix(color, if theme.light { Color32::BLACK } else { Color32::WHITE }, 0.4);
     let p = ui.painter();
     p.rect(rect, 8.0, fill, egui::Stroke::new(1.0, line), egui::StrokeKind::Inside);
     p.galley_with_override_text_color(pos2(rect.left() + 11.0, y - galley.size().y / 2.0), galley.clone(), ink);

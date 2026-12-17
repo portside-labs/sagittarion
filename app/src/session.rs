@@ -20,7 +20,7 @@ use crate::store::{SavedTab, Settings};
 use crate::styles::Styles;
 use crate::table_tab::TableTab;
 use crate::task::{Task, runtime};
-use crate::theme::{self, Theme};
+use crate::theme::Theme;
 use crate::widgets::{self, Icon, Toasts};
 
 /// What tabs need of their connection.
@@ -910,7 +910,7 @@ fn tab_button(ui: &mut Ui, theme: &Theme, tab: &Tab, active: bool, modified: boo
     let color = if active { theme.p.text } else { theme.p.text_muted };
     ui.painter().text(pos2(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, &title, font, color);
     if tab.has_unsaved() {
-        ui.painter().circle_filled(pos2(rect.right() - 14.0, rect.center().y), 3.5, theme::WARN);
+        ui.painter().circle_filled(pos2(rect.right() - 14.0, rect.center().y), 3.5, theme.warn);
     } else if modified {
         ui.painter().circle_filled(pos2(rect.right() - 14.0, rect.center().y), 3.5, theme.p.text_muted);
     }

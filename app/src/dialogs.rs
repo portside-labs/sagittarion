@@ -6,7 +6,7 @@ use sag_core::{SshProfile, format};
 
 use crate::hostkey::Question;
 use crate::store::{LIMITS, PAGE_SIZES, Settings, Store, limit_label};
-use crate::theme::{self, CodeFont, SyntaxId, Theme, ThemeId};
+use crate::theme::{self, Appearance, CodeFont, SyntaxId, Theme, ThemeId};
 use crate::widgets::{self, ButtonKind, Icon, Toasts};
 
 // --- Settings -------------------------------------------------------------------------------------------
@@ -221,28 +221,35 @@ fn row(ui: &mut Ui, theme: &Theme, label: &str, height: f32, add: impl FnOnce(&m
     ui.add_space(10.0);
 }
 
-fn appearance(ui: &mut Ui, theme: &Theme, s: &mut Settings) {
-    group(ui, theme, "Colours", true);
-    row(ui, theme, "Theme", 46.0, |ui| {
+/// A row of theme swatches; returns the one clicked. The chosen one is outlined, strongly while it is the theme in use.
+fn theme_swatches(
+    ui: &mut Ui,
+    theme: &Theme,
+    label: &str,
+    ids: &[ThemeId],
+    chosen: ThemeId,
+    in_use: bool,
+) -> Option<ThemeId> {
+    let mut picked = None;
+    row(ui, theme, label, 46.0, |ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        for id in ThemeId::ALL {
+        for &id in ids {
             let p = id.palette();
             let (r, resp) = ui.allocate_exact_size(vec2(58.0, 40.0), Sense::click());
-            let sel = s.theme == id;
+            let sel = chosen == id;
             widgets::a11y_selected(&resp, egui::Role::RadioButton, true, sel, id.label());
-            ui.painter().rect(
-                r,
-                7.0,
-                p.bg,
-                egui::Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { theme.accent } else { theme.p.border_strong }),
-                egui::StrokeKind::Inside,
-            );
+            let stroke = match (sel, in_use) {
+                (true, true) => egui::Stroke::new(2.0, theme.accent),
+                (true, false) => egui::Stroke::new(2.0, theme.p.border_focus),
+                _ => egui::Stroke::new(1.0, theme.p.border_strong),
+            };
+            ui.painter().rect(r, 7.0, p.bg, stroke, egui::StrokeKind::Inside);
             ui.painter().rect_filled(
                 egui::Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(14.0, r.height() - 12.0)),
                 3.0,
                 p.bg_panel,
             );
-            let syn = id.syntax().colors();
+            let syn = id.syntax().colors(id.is_light());
             for (i, c) in [syn.keyword, syn.string, syn.comment].into_iter().enumerate() {
                 ui.painter().rect_filled(
                     egui::Rect::from_min_size(
@@ -254,10 +261,52 @@ fn appearance(ui: &mut Ui, theme: &Theme, s: &mut Settings) {
                 );
             }
             if resp.on_hover_text(id.label()).clicked() {
-                s.theme = id;
+                picked = Some(id);
             }
         }
     });
+    picked
+}
+
+fn appearance(ui: &mut Ui, theme: &Theme, s: &mut Settings) {
+    group(ui, theme, "Colours", true);
+    row(ui, theme, "Mode", ROW_HEIGHT, |ui| {
+        let options = Appearance::ALL.map(|a| (a, a.label()));
+        widgets::segmented(ui, theme, &mut s.appearance, &options);
+    });
+    // The system's choice, when following it, is spelled out under the swatches it picks from.
+    let system_light = ui.ctx().system_theme().map(|t| t == egui::Theme::Light);
+    let in_use = |light: bool| match s.appearance {
+        Appearance::System => system_light.unwrap_or(false) == light,
+        Appearance::Light => light,
+        Appearance::Dark => !light,
+    };
+    let (dark_in_use, light_in_use) = (in_use(false), in_use(true));
+    if let Some(pick) = theme_swatches(ui, theme, "Dark theme", &ThemeId::DARK, s.theme, dark_in_use) {
+        s.theme = pick;
+        // Picking a dark theme while light is forced means wanting to see it.
+        if s.appearance == Appearance::Light {
+            s.appearance = Appearance::Dark;
+        }
+    }
+    if let Some(pick) = theme_swatches(ui, theme, "Light theme", &ThemeId::LIGHT, s.light_theme, light_in_use) {
+        s.light_theme = pick;
+        if s.appearance == Appearance::Dark {
+            s.appearance = Appearance::Light;
+        }
+    }
+    if s.appearance == Appearance::System {
+        let now = match system_light {
+            Some(true) => "The system is light now.",
+            Some(false) => "The system is dark now.",
+            None => "The system doesn't say whether it's light or dark, so the dark theme is used.",
+        };
+        ui.horizontal(|ui| {
+            ui.add_space(LABEL_WIDTH + 8.0);
+            ui.label(RichText::new(now).font(theme.small_font()).color(theme.p.text_faint));
+        });
+        ui.add_space(10.0);
+    }
     row(ui, theme, "Code colours", ROW_HEIGHT, |ui| {
         egui::ComboBox::from_id_salt("syntax")
             .selected_text(s.syntax.map(|x| x.label()).unwrap_or("Theme default"))
@@ -276,6 +325,8 @@ fn appearance(ui: &mut Ui, theme: &Theme, s: &mut Settings) {
             let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
             widgets::a11y_selected(&resp, egui::Role::RadioButton, true, s.accent.eq_ignore_ascii_case(a), a);
             ui.painter().circle_filled(r.center(), 9.0, c);
+            // White (on a light theme, the ink colour) needs an edge to be seen against the dialog.
+            ui.painter().circle_stroke(r.center(), 9.0, egui::Stroke::new(1.0, theme::alpha(theme.p.text, 0.14)));
             if s.accent.eq_ignore_ascii_case(a) {
                 ui.painter().circle_stroke(r.center(), 11.5, egui::Stroke::new(1.5, theme.p.text));
             } else if resp.hovered() {
@@ -569,8 +620,8 @@ pub fn host_key(ctx: &egui::Context, theme: &Theme, q: &Question) -> Option<bool
         ui.set_width(520.0);
         if p.changed {
             ui.horizontal(|ui| {
-                widgets::icon(ui, Icon::Close, 18.0, theme::DANGER);
-                ui.label(RichText::new("The host key has changed").font(theme.strong_font(theme.ui_size + 4.0)).color(theme::DANGER));
+                widgets::icon(ui, Icon::Close, 18.0, theme.danger);
+                ui.label(RichText::new("The host key has changed").font(theme.strong_font(theme.ui_size + 4.0)).color(theme.danger));
             });
             ui.add_space(4.0);
             ui.label(

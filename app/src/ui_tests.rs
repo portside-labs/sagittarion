@@ -255,6 +255,81 @@ fn connect_query_and_browse() {
     assert!(h.query_by_label("Editor and data").is_none(), "Done closes the settings");
 }
 
+/// Light, dark and following the system: the theme follows the Mode setting and, on System, the operating
+/// system as it changes. With snapshots on, pictures the app and its settings in light.
+#[test]
+fn light_dark_and_system() {
+    let _gpu = gpu_turn();
+    let dir = scratch("modes");
+    let db = dir.join("demo.db");
+    make_db(&db);
+    let store = Store::at(dir.join("config"));
+    let mut c = ConnectionConfig::new(DbKind::Sqlite);
+    c.id = "demo".into();
+    c.name = "Demo shop".into();
+    c.path = db.to_string_lossy().into_owned();
+    store.save_connections(&[c]).unwrap();
+    store.save_settings(&crate::store::Settings { appearance: crate::theme::Appearance::Light, ..Default::default() });
+
+    let mut h = harness(store);
+    assert!(h.state().theme().light, "Light mode paints a light theme");
+    assert_eq!(h.state().theme().id, crate::theme::ThemeId::Paper);
+    save(&mut h, "light-01-connections");
+
+    h.get_by_label("Demo shop").click();
+    h.run_steps(3);
+    h.get_by_label("Connect").click();
+    wait_until(&mut h, "the session", Duration::from_secs(20), |h| !h.state_mut().sessions_mut().is_empty());
+    wait_until(&mut h, "the sidebar", Duration::from_secs(20), |h| h.query_by_label("customers").is_some());
+    {
+        let app = h.state_mut();
+        let s = &mut app.sessions_mut()[0];
+        let Some(Tab::Query(q)) = s.tabs.get_mut(s.active) else { panic!("expected a query tab") };
+        q.sql = "-- Big spenders first\nselect id, name, email, city, balance, active\nfrom customers\nwhere balance > 100 and city is not null\norder by balance desc;".into();
+        q.limit = 1000;
+    }
+    h.run_steps(2);
+    h.get_by_label("Run").click();
+    wait_until(&mut h, "the query", Duration::from_secs(60), |h| {
+        let app = h.state_mut();
+        let s = &mut app.sessions_mut()[0];
+        matches!(s.tabs.get(s.active), Some(Tab::Query(q)) if !q.results.is_running() && q.results.has_results())
+    });
+    save(&mut h, "light-02-query");
+
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    h.run_steps(4);
+    save(&mut h, "light-03-settings");
+
+    // Dark, from the Mode switch.
+    h.get_by_label("Dark").click();
+    h.run_steps(3);
+    assert!(!h.state().theme().light);
+    assert_eq!(h.state().theme().id, crate::theme::ThemeId::Charcoal);
+    save(&mut h, "light-04-settings-dark");
+
+    // System: follows the operating system, and its changes.
+    h.get_by_label("System").click();
+    h.input_mut().system_theme = Some(egui::Theme::Light);
+    h.run_steps(3);
+    assert!(h.state().theme().light, "System follows a light system");
+    save(&mut h, "light-05-settings-system");
+    h.input_mut().system_theme = Some(egui::Theme::Dark);
+    h.run_steps(3);
+    assert!(!h.state().theme().light, "System follows the system to dark");
+
+    // Picking a light theme while dark is forced switches to light.
+    h.get_by_label("Dark").click();
+    h.run_steps(2);
+    h.get_by_label("Sand").click();
+    h.run_steps(3);
+    assert!(h.state().theme().light);
+    assert_eq!(h.state().theme().id, crate::theme::ThemeId::Sand);
+    h.get_by_label("Done").click();
+    h.run_steps(3);
+    save(&mut h, "light-06-sand");
+}
+
 fn table_tab<'h>(h: &'h mut Harness<'static, SagApp>) -> &'h mut crate::table_tab::TableTab {
     let s = &mut h.state_mut().sessions_mut()[0];
     let active = s.active;
@@ -284,7 +359,7 @@ fn kind_badges() {
     if !snapshots() {
         return;
     }
-    let theme = crate::app::theme_of(&crate::store::Settings::default());
+    let theme = crate::app::theme_of(&crate::store::Settings::default(), None);
     for ppp in [1.0, 2.0] {
         let sizes = [18.0, 22.0, 26.0, 28.0, 34.0, 48.0];
         let mut h = Harness::builder()
@@ -782,7 +857,7 @@ fn constellation_frames() {
     if !snapshots() {
         return;
     }
-    let theme = crate::app::theme_of(&crate::store::Settings::default());
+    let theme = crate::app::theme_of(&crate::store::Settings::default(), None);
     let times = [0.25_f32, 1.2, 2.6, 4.2, 5.4];
     let (w, h) = (520.0, 360.0);
     let mut harness =

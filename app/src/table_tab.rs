@@ -19,7 +19,6 @@ use crate::results::{Inspector, InspectorAction, child, inspector_ui};
 use crate::session::{Action, Conn, UiEnv};
 use crate::store::PAGE_SIZES;
 use crate::task::{self, Task};
-use crate::theme;
 use crate::widgets::{self, ButtonKind, Icon};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -434,7 +433,7 @@ impl TableTab {
                         ui.label(
                             RichText::new("Couldn't load rows")
                                 .font(theme.strong_font(theme.ui_size + 1.0))
-                                .color(theme::DANGER),
+                                .color(theme.danger),
                         );
                         ui.add(egui::Label::new(RichText::new(e).color(theme.p.text)).wrap().selectable(true));
                     });
@@ -667,7 +666,7 @@ impl TableTab {
                     widgets::spinner(ui, theme, 14.0);
                 }
                 if let Some(e) = &self.error {
-                    ui.label(RichText::new(format::one_line(e, 160)).font(small.clone()).color(theme::DANGER))
+                    ui.label(RichText::new(format::one_line(e, 160)).font(small.clone()).color(theme.danger))
                         .on_hover_text(e);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -832,7 +831,7 @@ impl TableTab {
         child(ui, body.shrink2(vec2(16.0, 12.0)), |ui| {
             let Some(d) = &self.details else {
                 if let Some(e) = &self.details_error {
-                    ui.label(RichText::new(e).color(theme::DANGER));
+                    ui.label(RichText::new(e).color(theme.danger));
                 } else {
                     widgets::spinner(ui, theme, 18.0);
                 }
@@ -867,7 +866,7 @@ impl TableTab {
                     ui.end_row();
                     for c in &d.columns {
                         if c.pk.is_some() {
-                            widgets::icon(ui, Icon::Key, 13.0, theme::WARN).on_hover_text("Primary key");
+                            widgets::icon(ui, Icon::Key, 13.0, theme.warn).on_hover_text("Primary key");
                         } else {
                             ui.label("");
                         }

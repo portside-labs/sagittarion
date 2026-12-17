@@ -1,6 +1,6 @@
 //! The grid's and editor's colours and fonts, derived from the theme.
 
-use egui::{FontFamily, FontId};
+use egui::{Color32, FontFamily, FontId};
 use sag_editor::EditorStyle;
 use sag_grid::GridStyle;
 
@@ -64,6 +64,19 @@ fn grid_style(t: &Theme) -> GridStyle {
     g.editor_background = p.bg_input;
     g.editor_border = t.accent;
     g.editor_text = p.text;
+
+    g.key_icon = t.warn;
+    g.invalid_stroke = t.danger;
+    if t.light {
+        // The grid's own defaults are drawn for a dark background.
+        g.bool_text = p.code_text;
+        g.bytes_text = Color32::from_rgb(0x6a, 0x3f, 0xb0);
+        g.type_background = alpha(p.text, 0.06);
+        g.dirty_fill = alpha(t.warn, 0.20);
+        g.new_row_fill = alpha(t.ok, 0.12);
+        g.deleted_row_fill = alpha(t.danger, 0.10);
+        g.invalid_fill = alpha(t.danger, 0.16);
+    }
     g
 }
 
@@ -87,6 +100,17 @@ fn editor_style(t: &Theme) -> EditorStyle {
     e.popup_border = p.border_strong;
     e.popup_selected = p.bg_fill_selected;
     e.popup_detail = p.text_faint;
-    e.error_underline = theme::DANGER;
+    e.error_underline = t.danger;
+    if t.light {
+        // The editor's own defaults are white washes and pale colours, drawn for a dark background.
+        e.current_line = alpha(p.text, 0.035);
+        e.block_highlight = alpha(p.text, 0.04);
+        e.block_marker = alpha(p.text, 0.25);
+        e.function = Color32::from_rgb(0x2b, 0x5f, 0xa8);
+        e.operator = p.text_faint;
+        e.variable = Color32::from_rgb(0x2f, 0x7a, 0x46);
+        e.search_match = alpha(t.warn, 0.18);
+        e.search_match_current = alpha(t.warn, 0.40);
+    }
     e
 }

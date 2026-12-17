@@ -7,13 +7,19 @@ use std::path::{Path, PathBuf};
 use sag_core::{ConnectionConfig, Secrets, SshProfile};
 use serde::{Deserialize, Serialize};
 
-use crate::theme::{CodeFont, SyntaxId, ThemeId};
+use crate::theme::{Appearance, CodeFont, SyntaxId, ThemeId};
 
 /// Interface preferences.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Light, dark, or as the system is. Settings saved before there was a choice were dark, and stay so.
+    #[serde(default = "dark")]
+    pub appearance: Appearance,
+    /// The theme used when dark.
     pub theme: ThemeId,
+    /// The theme used when light.
+    pub light_theme: ThemeId,
     /// Code colours chosen over the theme's.
     pub syntax: Option<SyntaxId>,
     pub accent: String,
@@ -39,10 +45,16 @@ pub struct Settings {
     pub collapsed_tab_groups: BTreeSet<String>,
 }
 
+fn dark() -> Appearance {
+    Appearance::Dark
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            appearance: Appearance::System,
             theme: ThemeId::Charcoal,
+            light_theme: ThemeId::Paper,
             syntax: None,
             accent: "#ffffff".into(),
             code_font: CodeFont::JetbrainsMono,
@@ -280,7 +292,10 @@ mod tests {
         let store = Store::at(dir.clone());
         let mut s = store.load_settings();
         assert_eq!(s, Settings::default());
+        assert_eq!(s.appearance, Appearance::System);
         s.theme = ThemeId::Moss;
+        s.light_theme = ThemeId::Sand;
+        s.appearance = Appearance::Light;
         s.default_limit = 0;
         store.save_settings(&s);
         assert_eq!(store.load_settings(), s);
@@ -289,6 +304,9 @@ mod tests {
         let s2 = store.load_settings();
         assert_eq!(s2.theme, ThemeId::Plum);
         assert_eq!(s2.page_size, 500);
+        // Settings from before there was a light mode stay dark.
+        assert_eq!(s2.appearance, Appearance::Dark);
+        assert_eq!(s2.light_theme, ThemeId::Paper);
         let _ = std::fs::remove_dir_all(dir);
     }
 

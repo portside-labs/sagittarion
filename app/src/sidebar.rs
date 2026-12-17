@@ -373,7 +373,7 @@ impl Tree {
         if let Some(e) = &self.error {
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
-                ui.add(egui::Label::new(RichText::new(e).font(theme.small_font()).color(crate::theme::DANGER)).wrap());
+                ui.add(egui::Label::new(RichText::new(e).font(theme.small_font()).color(theme.danger)).wrap());
             });
         }
         if self.catalog.is_none() {
@@ -555,7 +555,7 @@ impl Tree {
                         }
                         Row::Column { info, .. } => {
                             let icon = if info.pk.is_some() { Icon::Key } else { Icon::Dot };
-                            let color = if info.pk.is_some() { crate::theme::WARN } else { theme.p.text_dim };
+                            let color = if info.pk.is_some() { theme.warn } else { theme.p.text_dim };
                             let sz = if info.pk.is_some() { 12.0 } else { 6.0 };
                             widgets::paint_icon(
                                 p,
@@ -576,7 +576,7 @@ impl Tree {
                                 text_x,
                                 text,
                                 small.clone(),
-                                if *error { crate::theme::DANGER } else { theme.p.text_dim },
+                                if *error { theme.danger } else { theme.p.text_dim },
                                 10.0,
                             );
                             if *error {
