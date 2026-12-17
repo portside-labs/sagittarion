@@ -27,6 +27,12 @@ struct Connecting {
     activate: bool,
 }
 
+/// A manual reconnect of an open session (by its key).
+struct Reconnecting {
+    key: u64,
+    task: Task<(ConnectionConfig, Opened)>,
+}
+
 pub struct SagApp {
     store: Store,
     settings: Settings,
@@ -40,6 +46,7 @@ pub struct SagApp {
     show_connect: bool,
     connect_screen: ConnectScreen,
     connecting: Vec<Connecting>,
+    reconnecting: Vec<Reconnecting>,
     toasts: Toasts,
     verifier: Arc<UiVerifier>,
     questions: Receiver<Question>,
@@ -85,6 +92,7 @@ impl SagApp {
             show_connect: true,
             connect_screen: ConnectScreen::default(),
             connecting: Vec::new(),
+            reconnecting: Vec::new(),
             toasts: Toasts::default(),
             verifier: Arc::new(verifier),
             questions,
@@ -194,6 +202,48 @@ impl SagApp {
                         }
                         self.show_connect = true;
                     }
+                }
+            }
+        }
+    }
+
+    /// Opens a session's connection again in the background; its tabs stay as they are.
+    fn start_reconnect(&mut self, ctx: &egui::Context, key: u64) {
+        if self.reconnecting.iter().any(|r| r.key == key) {
+            return;
+        }
+        let Some(s) = self.sessions.iter_mut().find(|s| s.key == key) else { return };
+        // The saved connection, in case it was edited since; the session's own copy if it was deleted.
+        let cfg = self.connections.iter().find(|c| c.id == s.config.id).cloned().unwrap_or_else(|| s.config.clone());
+        s.reconnecting = true;
+        let task = connect_screen::open(ctx, cfg, self.base(), &self.store);
+        self.reconnecting.push(Reconnecting { key, task });
+    }
+
+    fn poll_reconnecting(&mut self, ctx: &egui::Context) {
+        let mut i = 0;
+        while i < self.reconnecting.len() {
+            let Some(r) = self.reconnecting[i].task.poll() else {
+                i += 1;
+                continue;
+            };
+            let key = self.reconnecting.remove(i).key;
+            let Some(s) = self.sessions.iter_mut().find(|s| s.key == key) else {
+                // Disconnected meanwhile: the new connection is not wanted.
+                if let Ok((_, opened)) = r {
+                    crate::task::runtime().spawn(async move { opened.driver.close().await });
+                }
+                continue;
+            };
+            match r {
+                Ok((cfg, opened)) => {
+                    s.replace_connection(ctx, cfg, opened.driver, opened.ssh);
+                    self.toasts.info(format!("Reconnected to {}", s.label()));
+                }
+                Err(e) => {
+                    s.reconnecting = false;
+                    self.toasts
+                        .error(format!("Couldn't reconnect to {}", s.label()), sag_core::error::error_message(&e));
                 }
             }
         }
@@ -441,7 +491,13 @@ impl SagApp {
                         let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
                         widgets::a11y_selected(&resp, egui::Role::Tab, true, active, &s.label());
                         if active {
-                            ui.painter().rect_filled(rect, 8.0, theme.p.bg_active);
+                            ui.painter().rect(
+                                rect,
+                                8.0,
+                                theme.p.bg_active,
+                                egui::Stroke::new(1.5, theme.accent),
+                                egui::StrokeKind::Inside,
+                            );
                         } else if resp.hovered() {
                             ui.painter().rect_filled(rect, 8.0, theme.p.bg_hover);
                         }
@@ -454,9 +510,6 @@ impl SagApp {
                                 c,
                             );
                         }
-                        if s.is_busy() {
-                            ui.painter().circle_filled(pos2(rect.right() - 4.0, rect.top() + 4.0), 3.5, theme::INFO);
-                        }
                         let resp = resp.on_hover_text(format!("{}\n{}", s.label(), s.config.target()));
                         if resp.clicked() {
                             action = Some(StripAction::Activate(i));
@@ -464,7 +517,14 @@ impl SagApp {
                         if resp.middle_clicked() {
                             action = Some(StripAction::Close(s.key));
                         }
+                        if s.is_busy() || s.reconnecting {
+                            ui.painter().circle_filled(pos2(rect.right() - 4.0, rect.top() + 4.0), 3.5, theme::INFO);
+                        }
                         resp.context_menu(|ui| {
+                            if ui.button("Reconnect").clicked() {
+                                action = Some(StripAction::Reconnect(s.key));
+                                ui.close();
+                            }
                             if ui.button("Disconnect").clicked() {
                                 action = Some(StripAction::Close(s.key));
                                 ui.close();
@@ -489,6 +549,7 @@ impl SagApp {
 enum StripAction {
     Activate(usize),
     Close(u64),
+    Reconnect(u64),
     ShowConnect,
     Settings,
 }
@@ -521,7 +582,13 @@ fn connection_tab(
     widgets::a11y(&close, egui::Role::Button, true, &format!("Disconnect {label}"));
     let hovered = resp.hovered() || close.hovered();
     let p = ui.painter();
-    if hovered {
+    if active {
+        // Raised, outlined and underlined in the accent colour, so the open connection is plain at a glance.
+        p.rect(rect, 8.0, theme.p.bg_active, egui::Stroke::new(1.0, theme.p.border_strong), egui::StrokeKind::Inside);
+        let bar =
+            Rect::from_min_max(pos2(rect.left() + 8.0, rect.bottom() - 2.0), pos2(rect.right() - 8.0, rect.bottom()));
+        p.rect_filled(bar, 1.0, theme.accent);
+    } else if hovered {
         p.rect_filled(rect, 8.0, theme.p.bg_hover);
     }
     // The database's logo in its colour, softer on tabs in the background and pulsing while a query runs.
@@ -529,7 +596,7 @@ fn connection_tab(
     if !(active || hovered) {
         tint = theme::alpha(tint, 0.8);
     }
-    if s.is_busy() {
+    if s.is_busy() || s.reconnecting {
         let t = ui.input(|i| i.time) as f32;
         tint = theme::alpha(tint, 0.45 + 0.55 * (0.5 + 0.5 * (t * 5.0).sin()));
         ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -551,6 +618,10 @@ fn connection_tab(
         *action = Some(StripAction::Activate(index));
     }
     resp.context_menu(|ui| {
+        if ui.button("Reconnect").clicked() {
+            *action = Some(StripAction::Reconnect(s.key));
+            ui.close();
+        }
         if ui.button("Disconnect").clicked() {
             *action = Some(StripAction::Close(s.key));
             ui.close();
@@ -638,6 +709,7 @@ impl eframe::App for SagApp {
         let ctx = ui.ctx().clone();
         self.apply_settings(&ctx);
         self.poll_connecting(&ctx);
+        self.poll_reconnecting(&ctx);
         self.shortcuts(&ctx);
         if self.question.is_none() {
             self.question = self.questions.try_recv().ok();
@@ -662,6 +734,7 @@ impl eframe::App for SagApp {
                     self.disconnect(key);
                 }
             }
+            Some(StripAction::Reconnect(key)) => self.start_reconnect(&ctx, key),
             Some(StripAction::ShowConnect) => self.show_connect = true,
             Some(StripAction::Settings) => self.settings_open = true,
             None => {}
@@ -735,6 +808,7 @@ impl eframe::App for SagApp {
                     self.disconnect(key);
                 }
             }
+            Some(Either::Session(key, SessionEvent::Reconnect)) => self.start_reconnect(&ctx, key),
             Some(Either::Session(_, SessionEvent::NewQuery)) => {
                 let limit = self.settings.default_limit;
                 if let Some(s) = self.sessions.get_mut(self.active) {
@@ -795,7 +869,7 @@ impl eframe::App for SagApp {
         self.toasts.show(&ctx, &self.theme);
         self.update_title(&ctx);
         self.save_workspace_if_changed(false);
-        if !self.connecting.is_empty() {
+        if !self.connecting.is_empty() || !self.reconnecting.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
     }

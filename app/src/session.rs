@@ -324,6 +324,8 @@ pub struct Session {
     save_dialog: Option<SaveDialog>,
     folder_dialog: Option<FolderDialog>,
     confirm_delete_saved: Option<String>,
+    /// A manual reconnect is under way (the tab pulses until it is done).
+    pub reconnecting: bool,
 }
 
 impl Session {
@@ -358,6 +360,7 @@ impl Session {
             save_dialog: None,
             folder_dialog: None,
             confirm_delete_saved: None,
+            reconnecting: false,
         };
         s.clear_secrets();
         s
@@ -484,6 +487,33 @@ impl Session {
             driver.close().await;
             drop(ssh);
         });
+    }
+
+    /// Swaps in a fresh connection (from a manual reconnect), keeping the tabs and what is typed in them. The
+    /// old connection is closed in the background; queries still running on it are stopped first.
+    pub fn replace_connection(
+        &mut self,
+        ctx: &egui::Context,
+        config: ConnectionConfig,
+        driver: Arc<dyn Driver>,
+        ssh: Option<Arc<SshSession>>,
+    ) {
+        self.close();
+        let info = driver.info();
+        let caps = driver.capabilities();
+        let cache = Arc::new(SchemaCache::new(driver.clone(), ctx.clone(), caps.dialect));
+        self.conn = Conn { read_only: config.read_only || info.read_only, caps, cache, driver };
+        self.info = info;
+        self.config = config;
+        self.ssh = ssh;
+        self.clear_secrets();
+        self.reconnecting = false;
+        self.tree.refresh(ctx, &self.conn);
+        for t in &mut self.tabs {
+            if let Tab::Table(tt) = t {
+                tt.refresh(ctx, &self.conn);
+            }
+        }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -812,6 +842,9 @@ impl Session {
                             if r.close {
                                 close = Some(t.id());
                             }
+                            if r.reconnect {
+                                *event = SessionEvent::Reconnect;
+                            }
                         }
                     });
                 });
@@ -862,12 +895,15 @@ impl Session {
 pub enum SessionEvent {
     None,
     Disconnect,
+    /// Open the connection again, keeping the tabs.
+    Reconnect,
     NewQuery,
 }
 
 struct TabResponse {
     clicked: bool,
     close: bool,
+    reconnect: bool,
 }
 
 /// `modified`: a query tab whose text differs from the saved query it is linked to.
@@ -926,7 +962,23 @@ fn tab_button(ui: &mut Ui, theme: &Theme, tab: &Tab, active: bool, modified: boo
         }
     }
     let middle = resp.clicked_by(egui::PointerButton::Middle);
-    TabResponse { clicked: resp.clicked() && !close_resp.clicked(), close: close_resp.clicked() || middle }
+    let mut menu_close = false;
+    let mut reconnect = false;
+    resp.context_menu(|ui| {
+        if ui.button("Reconnect").clicked() {
+            reconnect = true;
+            ui.close();
+        }
+        if ui.button("Close tab").clicked() {
+            menu_close = true;
+            ui.close();
+        }
+    });
+    TabResponse {
+        clicked: resp.clicked() && !close_resp.clicked(),
+        close: close_resp.clicked() || middle || menu_close,
+        reconnect,
+    }
 }
 
 fn empty_workspace(ui: &mut Ui, theme: &Theme, actions: &mut Vec<Action>, settings: &Settings) {

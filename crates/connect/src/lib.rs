@@ -107,10 +107,14 @@ async fn connect_inner(config: &ConnectionConfig, env: &Env) -> anyhow::Result<O
         if kind == DbKind::MongoDb && config.option_bool(opt::SRV) {
             bail!("MongoDB SRV connections cannot go through an SSH tunnel; enter the host directly");
         }
-        let session = open_ssh(config, env).await?;
+        // The options are kept so that the tunnel can make a new SSH connection when this one drops; the
+        // driver's own reconnect (to the tunnel's local port) then goes through without the user noticing.
+        let opts = ssh_options(config, env)?;
+        let target = opts.config.target();
+        let session = SshSession::connect(opts.clone()).await.with_context(|| format!("SSH to {target}"))?;
         let remote_host = config.host_or_localhost().to_string();
         let port = if config.port == 0 { kind.default_port() } else { config.port };
-        let tunnel = match session.forward(&remote_host, port).await {
+        let tunnel = match session.forward_reconnecting(&remote_host, port, opts).await {
             Ok(t) => t,
             Err(e) => {
                 session.close().await;
@@ -127,7 +131,8 @@ async fn connect_inner(config: &ConnectionConfig, env: &Env) -> anyhow::Result<O
             }
         };
         return Ok(Opened {
-            driver: Arc::new(Tunneled { inner: driver, tunnel: Some(tunnel), session: Some(session.clone()) }),
+            // The tunnel knows the SSH session it uses now, which changes when it reconnects.
+            driver: Arc::new(Tunneled { inner: driver, tunnel: Some(tunnel), session: None }),
             ssh: Some(session),
         });
     }
@@ -169,7 +174,14 @@ async fn local(config: &ConnectionConfig) -> anyhow::Result<Arc<dyn Driver>> {
 struct Tunneled {
     inner: Arc<dyn Driver>,
     tunnel: Option<Tunnel>,
+    /// The session when there is no tunnel (remote SQLite); a tunnel has its own.
     session: Option<Arc<SshSession>>,
+}
+
+impl Tunneled {
+    fn ssh(&self) -> Option<Arc<SshSession>> {
+        self.tunnel.as_ref().map(Tunnel::session).or_else(|| self.session.clone())
+    }
 }
 
 #[async_trait]
@@ -180,7 +192,7 @@ impl Driver for Tunneled {
 
     fn info(&self) -> ServerInfo {
         let mut info = self.inner.info();
-        if let Some(s) = &self.session {
+        if let Some(s) = self.ssh() {
             info.details.push(("SSH".into(), s.target()));
         }
         info
@@ -241,7 +253,7 @@ impl Driver for Tunneled {
         if let Some(t) = &self.tunnel {
             t.close();
         }
-        if let Some(s) = &self.session {
+        if let Some(s) = self.ssh() {
             s.close().await;
         }
     }

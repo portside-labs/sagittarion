@@ -151,7 +151,30 @@ impl SshSession {
     /// A local listener on `127.0.0.1:0`; each connection it accepts is forwarded to
     /// `remote_host:remote_port` as seen from the SSH server. Dropping the [`Tunnel`] stops it.
     pub async fn forward(self: &Arc<Self>, remote_host: &str, remote_port: u16) -> anyhow::Result<Tunnel> {
-        tunnel::open(self, remote_host, remote_port).await
+        tunnel::open(self, remote_host, remote_port, None).await
+    }
+
+    /// Like [`forward`](Self::forward), but the tunnel outlives this connection: when it has dropped, the
+    /// next connection to the local port makes a new SSH connection with `opts` (the options this one was
+    /// made with) and goes through that. The local port stays the same.
+    pub async fn forward_reconnecting(
+        self: &Arc<Self>,
+        remote_host: &str,
+        remote_port: u16,
+        opts: SshOptions,
+    ) -> anyhow::Result<Tunnel> {
+        tunnel::open(self, remote_host, remote_port, Some((opts, ConnectOverrides::default()))).await
+    }
+
+    #[doc(hidden)]
+    pub async fn forward_reconnecting_with(
+        self: &Arc<Self>,
+        remote_host: &str,
+        remote_port: u16,
+        opts: SshOptions,
+        ov: ConnectOverrides,
+    ) -> anyhow::Result<Tunnel> {
+        tunnel::open(self, remote_host, remote_port, Some((opts, ov))).await
     }
 
     /// Runs a command (through the user's login shell, as `ssh host command` does) with piped stdio.
